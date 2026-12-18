@@ -1,0 +1,20 @@
+[
+  {
+    "nome": "Rede Wi-Fi de casa (exemplo)",
+    "email": "casa-exemplo",
+    "senha": "Exemplo@WiFi2026",
+    "observações": "Roteador no centro da sala."
+  },
+  {
+    "nome": "Loja de suplementos (exemplo)",
+    "email": "voce@exemplo.com",
+    "senha": "Exemplo#Loja2026",
+    "observações": "Programa de fidelidade: cartão 0000."
+  },
+  {
+    "nome": "Curso online (exemplo)",
+    "email": "voce@exemplo.com",
+    "senha": "Exemplo$Curso2026",
+    "observações": ""
+  }
+]

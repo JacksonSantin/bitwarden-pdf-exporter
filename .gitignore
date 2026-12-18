@@ -1,0 +1,26 @@
+# Ambientes virtuais
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Sistemas operacionais / editores
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Nunca comite exports reais nem PDFs gerados: eles contêm senhas em texto puro.
+*.pdf
+exportacoes/
+exports/
+*.tmp
+.bwpdf-*

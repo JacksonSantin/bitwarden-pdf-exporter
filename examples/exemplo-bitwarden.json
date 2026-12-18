@@ -1,0 +1,125 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "id": "f1a2b3c4-0000-4000-8000-000000000001",
+      "name": "Pessoal"
+    },
+    {
+      "id": "f1a2b3c4-0000-4000-8000-000000000002",
+      "name": "Trabalho"
+    }
+  ],
+  "items": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "organizationId": null,
+      "folderId": "f1a2b3c4-0000-4000-8000-000000000001",
+      "type": 1,
+      "reprompt": 0,
+      "name": "E-mail pessoal (exemplo)",
+      "notes": "Conta usada para cadastros em lojas e newsletters.\nRecuperação: telefone antigo.",
+      "favorite": false,
+      "login": {
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://mail.exemplo.com"
+          }
+        ],
+        "username": "voce@exemplo.com",
+        "password": "Exemplo#Email2026",
+        "totp": null
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "organizationId": null,
+      "folderId": "f1a2b3c4-0000-4000-8000-000000000002",
+      "type": 1,
+      "reprompt": 0,
+      "name": "GitHub (exemplo)",
+      "notes": "Conta de demonstração. Chave SSH cadastrada no notebook pessoal.",
+      "favorite": true,
+      "login": {
+        "uris": [
+          {
+            "uri": "https://github.com"
+          }
+        ],
+        "username": "usuario-exemplo",
+        "password": "Exemplo!GitHub2026",
+        "totp": null
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "organizationId": null,
+      "folderId": "f1a2b3c4-0000-4000-8000-000000000001",
+      "type": 1,
+      "reprompt": 0,
+      "name": "Banco Exemplo",
+      "notes": "Agência 0001 • Conta 12345-6\nAcesso pelo aplicativo do celular.",
+      "favorite": false,
+      "login": {
+        "uris": [
+          {
+            "uri": "https://internetbanking.exemplo.com"
+          }
+        ],
+        "username": "123.456.789-00",
+        "password": "Exemplo@Banco2026",
+        "totp": null
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "organizationId": null,
+      "folderId": "f1a2b3c4-0000-4000-8000-000000000001",
+      "type": 1,
+      "reprompt": 0,
+      "name": "Streaming de música (exemplo)",
+      "notes": "",
+      "favorite": false,
+      "login": {
+        "uris": [],
+        "username": "voce@exemplo.com",
+        "password": "Exemplo&Musica2026",
+        "totp": null
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "organizationId": null,
+      "folderId": "f1a2b3c4-0000-4000-8000-000000000002",
+      "type": 1,
+      "reprompt": 0,
+      "name": "Portal do fornecedor — Conta corporativa de demonstração",
+      "notes": "Plano corporativo.\n\nContato com o suporte:\n- suporte@exemplo.com\n- Ramal 4321\n\nRenovação anual em março. A senha deve ser trocada a cada 90 dias pelo painel administrativo.",
+      "favorite": false,
+      "login": {
+        "uris": [
+          {
+            "uri": "https://fornecedores.exemplo.com"
+          }
+        ],
+        "username": "compras@empresa-exemplo.com",
+        "password": "Exemplo$Fornecedor2026",
+        "totp": null
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "organizationId": null,
+      "folderId": "f1a2b3c4-0000-4000-8000-000000000001",
+      "type": 2,
+      "reprompt": 0,
+      "name": "Nota segura (exemplo) — deve ser ignorada",
+      "notes": "Esta nota segura não é um login e não aparece no PDF.",
+      "favorite": false,
+      "secureNote": {
+        "type": 0
+      }
+    }
+  ]
+}
