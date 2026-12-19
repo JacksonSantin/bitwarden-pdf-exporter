@@ -5,11 +5,11 @@
 [![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-2ea44f)](LICENSE)
 [![Testes](https://github.com/JacksonSantin/bitwarden-pdf-exporter/actions/workflows/tests.yml/badge.svg)](https://github.com/JacksonSantin/bitwarden-pdf-exporter/actions/workflows/tests.yml)
 
-Transforme uma exportação **JSON ou CSV do Bitwarden** em um **PDF organizado, compacto e pronto para imprimir** — com vários registros por página, sem capa e sem índice, e com todos os tipos de item incluídos (logins, notas seguras, cartões, identidades e chaves SSH).
+Transforme uma exportação **JSON ou CSV do Bitwarden** em um **PDF organizado, compacto e pronto para imprimir** — em **duas colunas**, com visual em **preto e branco**, sem capa e sem índice, e com todos os tipos de item incluídos (logins, notas seguras, cartões, identidades e chaves SSH).
 
 Todo o processamento acontece **na sua máquina**: o script não envia senhas para nenhum servidor, não faz chamadas de rede e não deixa telemetria.
 
-![Prévia do PDF: página com quatro logins e página com login, nota segura e cartão](docs/preview.png)
+![Prévia do PDF: página única em duas colunas e preto e branco, com oito registros fictícios](docs/preview.png)
 
 > Os dados da prévia e da pasta [`examples/`](examples/) são **fictícios**.
 
@@ -43,13 +43,13 @@ Todo o processamento acontece **na sua máquina**: o script não envia senhas pa
   - **campos personalizados** (`fields[]`) dos itens.
 - Também aceita **JSON ou CSV simples** com os campos nome, e-mail/usuário, senha e observações (em português ou inglês).
 - Gera um PDF direto ao ponto: **sem capa e sem índice**, começando já no primeiro registro.
-- Coloca **vários registros por página** em um layout compacto e legível.
-- Separa visualmente os campos de cada registro em cartões:
-  - **Nome** em destaque, com número e selo do tipo (`LOGIN`, `NOTA SEGURA`, `CARTÃO`, `IDENTIDADE`, `CHAVE SSH`);
-  - **E-mail / usuário**;
-  - **Senha** em fonte monoespaçada, dentro de um bloco de atenção;
+- Organiza os registros em **duas colunas por página**, com blocos compactos: em logins curtos cabem cerca de **18 registros por página A4** (9 por coluna).
+- Usa **somente tons de cinza**, sem cores — ideal para imprimir em preto e branco sem perder legibilidade.
+- Separa visualmente os campos de cada registro em um bloco com borda fina:
+  - **Nome** em destaque, com selo preto numerado e selo do tipo (`LOGIN`, `NOTA SEGURA`, `CARTÃO`, `IDENTIDADE`, `CHAVE SSH`);
+  - **E-mail / usuário** e **senha** em linhas compactas, com rótulo ao lado do valor; a senha usa fonte monoespaçada e uma faixa cinza-clara;
   - **Detalhes** para os dados extras de cartões, identidades, chaves SSH e campos personalizados;
-  - **Observações** em uma caixa com altura conforme o conteúdo — ela **não ocupa mais o restante da página**.
+  - **Observações** em uma seção com altura conforme o conteúdo — ela **não ocupa o restante da página**.
 - Quebra automaticamente **senhas, e-mails, nomes, observações e detalhes longos**.
 - Se as observações ou os detalhes forem muito longos, eles **continuam nas páginas seguintes** com o cabeçalho “Continuação”, sem perder texto.
 - Numera as páginas com `Página X de Y` e mostra o total de registros no cabeçalho.
@@ -155,7 +155,7 @@ python bitwarden_pdf.py examples/exemplo-simples.csv -o exemplo-simples.pdf
 
 | Arquivo | Formato | Observação |
 | --- | --- | --- |
-| [`examples/exemplo-bitwarden.json`](examples/exemplo-bitwarden.json) | JSON nativo do Bitwarden | 8 registros: 5 logins, 1 nota segura, 1 cartão e 1 identidade — todos incluídos |
+| [`examples/exemplo-bitwarden.json`](examples/exemplo-bitwarden.json) | JSON nativo do Bitwarden | 8 registros: 5 logins, 1 nota segura, 1 cartão e 1 identidade — todos incluídos em uma única página |
 | [`examples/exemplo-bitwarden.csv`](examples/exemplo-bitwarden.csv) | CSV nativo do Bitwarden | 5 registros: 3 logins, 1 nota e 1 cartão — todos incluídos |
 | [`examples/exemplo-simples.csv`](examples/exemplo-simples.csv) | CSV simples em português | separado por `;` |
 | [`examples/exemplo-simples.json`](examples/exemplo-simples.json) | JSON simples em português | lista de objetos |
@@ -238,13 +238,15 @@ Também é possível usar um único objeto JSON (sem lista) ou um objeto contend
 ## Como o PDF é organizado
 
 - **Sem capa e sem índice:** a página 1 começa direto no primeiro registro.
-- **Vários registros por página:** o layout foi compactado para aproveitar o espaço. Em registros típicos, cabem **4 credenciais completas por página A4**.
-- **Cabeçalho:** título do documento, ícone de cadeado e total de registros.
-- **Bloco do registro:** número em destaque, nome, selo do tipo e cartões separados para os campos. Registros na mesma página são separados por uma linha discreta.
+- **Duas colunas por página:** os registros são colocados na coluna da esquerda e, quando ela enche, continuam na coluna da direita. A última página distribui os registros inteiros entre as duas colunas para ficar equilibrada. Em logins curtos cabem cerca de **18 registros por página A4** (9 por coluna); com observações longas, menos.
+- **Preto e branco:** todas as cores do PDF estão em escala de cinza. O cabeçalho do bloco e a linha da senha usam faixas cinza-claras; bordas, textos e selos usam preto/cinza.
+- **Cabeçalho da página:** título do documento (com um pequeno cadeado), total de registros e uma linha divisória fina.
+- **Bloco do registro:** caixa com borda fina e cantos arredondados. O topo tem faixa cinza com selo preto numerado (`01`, `02`…), nome em negrito e selo do tipo (`LOGIN`, `NOTA SEGURA`, `CARTÃO`, `IDENTIDADE`, `CHAVE SSH`).
+- **E-mail e senha:** aparecem em linhas compactas com o rótulo (`E-MAIL / USUÁRIO`, `SENHA`) ao lado do valor. A senha fica em fonte monoespaçada sobre uma faixa cinza-clara.
 - **Campos vazios:** em logins, e-mail e senha ausentes mostram um aviso em cinza; em notas, cartões, identidades e chaves SSH, apenas os campos existentes são exibidos.
-- **Observações:** a caixa tem altura conforme o conteúdo (uma linha quando vazia, mais linhas quando necessário) e não ocupa o restante da página. Em logins sem observação aparece “Nenhuma observação registrada.”.
-- **Detalhes:** cartões, identidades, chaves SSH e campos personalizados aparecem em um cartão `DETALHES`, com rótulo e valor alinhados em colunas.
-- **Textos longos:** observações e detalhes longos continuam nas páginas seguintes com o cabeçalho `CONTINUAÇÃO` e o rótulo `OBSERVAÇÕES (CONTINUAÇÃO)` ou `DETALHES (CONTINUAÇÃO)`. Senhas são quebradas caractere a caractere sem alterar o conteúdo.
+- **Observações:** a altura acompanha o conteúdo (uma linha quando vazia, mais linhas quando necessário) e não ocupa o restante da página. Em logins sem observação aparece “Nenhuma observação registrada.”.
+- **Detalhes:** cartões, identidades, chaves SSH e campos personalizados aparecem na seção `DETALHES`, com rótulo e valor alinhados em colunas.
+- **Textos longos:** observações e detalhes longos continuam na coluna seguinte e, se precisar, nas páginas seguintes, com o cabeçalho `CONTINUAÇÃO` e o rótulo `OBSERVAÇÕES (CONTINUAÇÃO)` ou `DETALHES (CONTINUAÇÃO)`. Senhas e e-mails são quebrados sem alterar o conteúdo.
 - **Rodapé:** aviso de documento privado, data/hora de geração e `Página X de Y`.
 
 ## Segurança e privacidade
@@ -289,12 +291,12 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-A suíte tem **61 testes** cobrindo:
+A suíte tem **64 testes** cobrindo:
 
 - leitura de JSON nativo do Bitwarden (logins, notas seguras, cartões, identidades, chaves SSH e campos personalizados), JSON genérico e JSON criptografado;
 - leitura de CSV nativo (incluindo linhas que não são login), CSV simples com `;`, tabulação, BOM, `cp1252` e linhas inválidas;
-- geração do PDF compacto, sem capa/índice, com vários registros por página;
-- altura das observações conforme o conteúdo e paginação de observações/detalhes longos;
+- geração do PDF compacto em duas colunas, sem capa/índice e com visual apenas em tons de cinza;
+- distribuição equilibrada na última página, altura das observações conforme o conteúdo e continuação de observações/detalhes longos entre colunas e páginas;
 - quebra de senhas, e-mails, nomes e chaves longas sem perda de texto;
 - metadados, permissões restritas e substituição de caracteres sem suporte;
 - CLI: saída padrão sem senhas, modo `--quiet`, título personalizado e códigos de erro.
@@ -330,7 +332,7 @@ bitwarden-pdf-exporter/
 - O PDF **não é criptografado nem protegido por senha**.
 - Caracteres sem suporte nas fontes DejaVu (como emojis) são exibidos como `[U+XXXX]` — por exemplo, `🔐` vira `[U+1F510]` — e o terminal mostra um aviso com a quantidade de substituições. O texto comum em português, acentos, cifrões e símbolos típicos de senha são suportados. Se sua senha tiver emojis, confira o PDF e prefira manter a versão original no Bitwarden.
 - A ordem dos registros é a mesma do arquivo de exportação; duplicatas não são removidas.
-- Layout pensado para **A4 retrato**; não há interface gráfica.
+- Layout pensado para **A4 retrato**, em duas colunas e apenas tons de cinza; não há interface gráfica.
 
 ## Licença
 

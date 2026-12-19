@@ -28,3 +28,4 @@ exports/
 # Exportações reais do Bitwarden (não comitar)
 bitwarden_export*.json
 bitwarden_export*.csv
+*:Zone.Identifier

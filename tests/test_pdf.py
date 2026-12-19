@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from datetime import datetime
 from pathlib import Path
@@ -89,6 +90,7 @@ def test_generate_pdf_is_compact_and_has_no_cover_or_index(
     plan = bw._build_document_plan(sample_credentials)
     assert plan.total_pages == 1
     assert len(plan.pages[0].blocks) == 2
+    assert {block.column for block in plan.pages[0].blocks} == {0, 1}
 
     # Metadados não incluem dados sensíveis além do título/subject genérico.
     reader = PdfReader(str(output))
@@ -96,7 +98,7 @@ def test_generate_pdf_is_compact_and_has_no_cover_or_index(
     assert "Exemplo#Email2026" not in str(reader.metadata)
 
 
-def test_many_compact_records_share_pages(tmp_path: Path) -> None:
+def test_many_compact_records_share_pages_in_two_columns(tmp_path: Path) -> None:
     credentials = [
         bw.Credential(
             name=f"Conta de teste {i:02d}",
@@ -104,12 +106,13 @@ def test_many_compact_records_share_pages(tmp_path: Path) -> None:
             password=f"SenhaExemplo#{i:02d}",
             notes=f"Observação do registro {i:02d}." if i % 3 == 0 else "",
         )
-        for i in range(1, 13)
+        for i in range(1, 41)
     ]
 
     plan = bw._build_document_plan(credentials)
-    assert 1 < plan.total_pages < len(credentials)
-    assert len(plan.pages[0].blocks) >= 3
+    assert 1 < plan.total_pages < len(credentials) // 4
+    assert len(plan.pages[0].blocks) >= 12
+    assert {block.column for block in plan.pages[0].blocks} == {0, 1}
 
     output = tmp_path / "muitos-registros.pdf"
     pages = bw.generate_pdf(
@@ -124,15 +127,57 @@ def test_many_compact_records_share_pages(tmp_path: Path) -> None:
     assert pages == plan.total_pages == len(documents)
     assert "Índice" not in documents[0]
     assert "Conta de teste 01" in documents[0]
-    assert "Conta de teste 02" in documents[0]
+    assert "Conta de teste 10" in documents[0]
 
     combined = _compact("\n".join(documents))
-    positions = [combined.find(f"Contadeteste{i:02d}") for i in range(1, 13)]
+    positions = [combined.find(f"Contadeteste{i:02d}") for i in range(1, 41)]
     assert all(position >= 0 for position in positions)
     assert positions == sorted(positions)
 
     for page_no, page_text in enumerate(documents, start=1):
         assert f"Página {page_no} de {pages}" in page_text
+
+
+def test_twelve_compact_logins_fit_on_one_page_in_two_columns(tmp_path: Path) -> None:
+    credentials = [
+        bw.Credential(
+            name=f"Conta {i:02d}",
+            email=f"u{i:02d}@exemplo.com",
+            password=f"Senha#{i:02d}",
+            notes="",
+        )
+        for i in range(1, 13)
+    ]
+
+    plan = bw._build_document_plan(credentials)
+    assert plan.total_pages == 1
+    blocks = plan.pages[0].blocks
+    assert {block.column for block in blocks} == {0, 1}
+    assert sum(block.column == 0 for block in blocks) >= 4
+    assert sum(block.column == 1 for block in blocks) >= 4
+
+    output = tmp_path / "doze.pdf"
+    assert bw.generate_pdf(credentials, output, generated_at=FIXED_DATE) == 1
+    text = _pdf_text(output)[0]
+    assert "12 REGISTROS" in text
+    assert "Conta 12" in text
+
+
+def test_pdf_uses_only_grayscale_colors(
+    tmp_path: Path, sample_credentials: list[bw.Credential]
+) -> None:
+    output = tmp_path / "preto-e-branco.pdf"
+    bw.generate_pdf(sample_credentials, output, generated_at=FIXED_DATE)
+    reader = PdfReader(str(output))
+    pattern = re.compile(r"([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+(?:rg|RG)")
+    found = 0
+    for page in reader.pages:
+        data = page.get_contents().get_data().decode("latin-1")
+        for match in re.finditer(pattern, data):
+            red, green, blue = (float(match.group(i)) for i in (1, 2, 3))
+            assert red == green == blue
+            found += 1
+    assert found > 0
 
 
 def test_notes_box_height_tracks_content_instead_of_filling_page(
@@ -190,8 +235,10 @@ def test_generate_pdf_overwrites_existing_file(
         assert stat.S_IMODE(output.stat().st_mode) == 0o600
 
 
-def test_long_notes_flow_to_continuation_pages_without_loss(tmp_path: Path) -> None:
-    line_count = 90
+def test_long_notes_flow_to_continuation_columns_and_pages_without_loss(
+    tmp_path: Path,
+) -> None:
+    line_count = 120
     notes = "\n".join(
         f"Linha {i:03d} de observação longa para testar a continuação do texto "
         f"na página seguinte, sem perder nenhuma informação."
@@ -207,14 +254,15 @@ def test_long_notes_flow_to_continuation_pages_without_loss(tmp_path: Path) -> N
     output = tmp_path / "longo.pdf"
     pages = bw.generate_pdf([credential], output, generated_at=FIXED_DATE)
     documents = _pdf_text(output)
+    all_text = "\n".join(documents)
 
-    assert pages >= 3
+    assert pages >= 2
     assert len(documents) == pages
     assert "Conta com observações muito longas" in documents[0]
-    assert "OBSERVAÇÕES (CONTINUAÇÃO)" in "\n".join(documents[1:])
-    assert "CONTINUAÇÃO" in "\n".join(documents[1:])
+    assert "OBSERVAÇÕES (CONTINUAÇÃO)" in all_text
+    assert "CONTINUAÇÃO" in all_text
 
-    body = _compact("\n".join(documents))
+    body = _compact(all_text)
     positions = [
         body.find(f"Linha{i:03d}deobservação") for i in range(1, line_count + 1)
     ]
@@ -226,8 +274,10 @@ def test_long_notes_flow_to_continuation_pages_without_loss(tmp_path: Path) -> N
         assert f"Página {page_no} de {pages}" in documents[page_no - 1]
 
 
-def test_long_details_flow_to_continuation_pages_without_loss(tmp_path: Path) -> None:
-    line_count = 80
+def test_long_details_flow_to_continuation_columns_and_pages_without_loss(
+    tmp_path: Path,
+) -> None:
+    line_count = 200
     private_key = "\n".join(
         f"linha {i:03d} da chave privada fictícia de demonstração"
         for i in range(1, line_count + 1)
@@ -244,13 +294,14 @@ def test_long_details_flow_to_continuation_pages_without_loss(tmp_path: Path) ->
     output = tmp_path / "chave-longa.pdf"
     pages = bw.generate_pdf([credential], output, generated_at=FIXED_DATE)
     documents = _pdf_text(output)
+    all_text = "\n".join(documents)
 
     assert pages >= 2
     assert "CHAVE SSH" in documents[0]
-    assert "DETALHES (CONTINUAÇÃO)" in "\n".join(documents[1:])
-    assert "CONTINUAÇÃO" in "\n".join(documents[1:])
+    assert "DETALHES (CONTINUAÇÃO)" in all_text
+    assert "CONTINUAÇÃO" in all_text
 
-    body = _compact("\n".join(documents))
+    body = _compact(all_text)
     positions = [
         body.find(f"linha{i:03d}dachaveprivadafictícia")
         for i in range(1, line_count + 1)
@@ -323,6 +374,29 @@ def test_non_login_items_are_printed_with_their_data(tmp_path: Path) -> None:
     assert _compact("Fulano de Exemplo Fictício") in compact
     assert _compact("Rua Exemplo, 100, Apto 0") in compact
     assert "Página 1 de " + str(pages) in documents[0]
+
+
+def test_ssh_key_item_is_printed_with_details(tmp_path: Path) -> None:
+    credential = bw.Credential(
+        name="Chave SSH (fictícia)",
+        kind="ssh_key",
+        details=(
+            ("Impressão digital", "SHA256:exemplo"),
+            ("Chave pública", "ssh-ed25519 AAAAexemplo"),
+            ("Chave privada", "-----BEGIN OPENSSH PRIVATE KEY-----"),
+        ),
+        notes="Chave usada apenas em testes.",
+    )
+    output = tmp_path / "ssh.pdf"
+    bw.generate_pdf([credential], output, generated_at=FIXED_DATE)
+    text = _pdf_text(output)[0]
+    compact = _compact(text)
+
+    assert "CHAVE SSH" in text
+    assert _compact("SHA256:exemplo") in compact
+    assert _compact("ssh-ed25519 AAAAexemplo") in compact
+    assert _compact("BEGIN OPENSSH PRIVATE KEY") in compact
+    assert "DETALHES" in text
 
 
 def test_custom_title_and_metadata(
