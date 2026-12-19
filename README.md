@@ -5,11 +5,11 @@
 [![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-2ea44f)](LICENSE)
 [![Testes](https://github.com/JacksonSantin/bitwarden-pdf-exporter/actions/workflows/tests.yml/badge.svg)](https://github.com/JacksonSantin/bitwarden-pdf-exporter/actions/workflows/tests.yml)
 
-Transforme uma exportação **JSON ou CSV do Bitwarden** em um **PDF organizado, legível e pronto para imprimir** — com capa, índice paginado e uma página dedicada para cada credencial.
+Transforme uma exportação **JSON ou CSV do Bitwarden** em um **PDF organizado, compacto e pronto para imprimir** — com vários registros por página, sem capa e sem índice, e com todos os tipos de item incluídos (logins, notas seguras, cartões, identidades e chaves SSH).
 
 Todo o processamento acontece **na sua máquina**: o script não envia senhas para nenhum servidor, não faz chamadas de rede e não deixa telemetria.
 
-![Prévia do PDF: capa com índice e página de credencial com nome, e-mail, senha e observações](docs/preview.png)
+![Prévia do PDF: página com quatro logins e página com login, nota segura e cartão](docs/preview.png)
 
 > Os dados da prévia e da pasta [`examples/`](examples/) são **fictícios**.
 
@@ -34,16 +34,25 @@ Todo o processamento acontece **na sua máquina**: o script não envia senhas pa
 ## O que ele faz
 
 - Lê **exportações nativas do Bitwarden** em JSON ou CSV.
+- Inclui **todos os tipos de item**:
+  - **logins** (nome, e-mail/usuário, senha e observações);
+  - **notas seguras** (nome e conteúdo);
+  - **cartões** (titular, bandeira, número, validade, código de segurança e observações);
+  - **identidades** (nome completo, e-mail, usuário, telefone, endereço, documentos e observações);
+  - **chaves SSH** (impressão digital, chave pública, chave privada e observações);
+  - **campos personalizados** (`fields[]`) dos itens.
 - Também aceita **JSON ou CSV simples** com os campos nome, e-mail/usuário, senha e observações (em português ou inglês).
-- Gera uma **capa** com resumo, aviso de segurança e **índice com o número de página** de cada registro.
-- Coloca **uma credencial por página**, com os campos bem separados em cartões:
-  - **Nome** em destaque;
+- Gera um PDF direto ao ponto: **sem capa e sem índice**, começando já no primeiro registro.
+- Coloca **vários registros por página** em um layout compacto e legível.
+- Separa visualmente os campos de cada registro em cartões:
+  - **Nome** em destaque, com número e selo do tipo (`LOGIN`, `NOTA SEGURA`, `CARTÃO`, `IDENTIDADE`, `CHAVE SSH`);
   - **E-mail / usuário**;
   - **Senha** em fonte monoespaçada, dentro de um bloco de atenção;
-  - **Observações** em uma caixa própria, que ocupa o espaço restante da página e pode ser usada também para anotações à mão.
-- Quebra automaticamente **senhas, e-mails e nomes longos**.
-- Se as observações forem muito longas, elas **continuam nas páginas seguintes** com o cabeçalho “Continuação”, sem perder texto.
-- Numera tudo com `Registro 01 de N` e `Página X de Y`.
+  - **Detalhes** para os dados extras de cartões, identidades, chaves SSH e campos personalizados;
+  - **Observações** em uma caixa com altura conforme o conteúdo — ela **não ocupa mais o restante da página**.
+- Quebra automaticamente **senhas, e-mails, nomes, observações e detalhes longos**.
+- Se as observações ou os detalhes forem muito longos, eles **continuam nas páginas seguintes** com o cabeçalho “Continuação”, sem perder texto.
+- Numera as páginas com `Página X de Y` e mostra o total de registros no cabeçalho.
 - Grava o PDF de forma **atômica** e com **permissão restrita (`0600`)** em Linux/macOS.
 - **Não imprime senhas no terminal** — só o resumo do arquivo gerado.
 
@@ -77,6 +86,8 @@ O caminho pode variar um pouco conforme a versão do Bitwarden, mas o processo �
 1. Abra o cofre do Bitwarden (no app desktop ou na web).
 2. Vá em **Ferramentas → Exportar cofre** (ou **Vault → Export vault**).
 3. Escolha o formato **`.json`** (recomendado) ou **`.csv`**.
+   - O **JSON** preserva todos os campos de notas seguras, cartões, identidades e chaves SSH.
+   - O **CSV** do Bitwarden inclui os itens, mas não traz todos os campos específicos de cartões/identidades/chaves; para esses tipos, prefira o JSON.
 4. Se o Bitwarden oferecer proteção por senha, **exporte sem proteção** — este script não descriptografa arquivos protegidos. Se preferir manter o JSON criptografado, use a exportação em **CSV**.
 5. Salve o arquivo em uma pasta segura, rode o script e **apague o arquivo de exportação** depois de gerar o PDF.
 
@@ -101,7 +112,7 @@ python bitwarden_pdf.py bitwarden_export.csv
 # Escolhendo o nome e o local do PDF
 python bitwarden_pdf.py bitwarden_export.json -o documentos/minhas-credenciais.pdf
 
-# Título personalizado na capa e no cabeçalho
+# Título personalizado no cabeçalho
 python bitwarden_pdf.py bitwarden_export.csv --titulo "Contas pessoais"
 
 # Sem mensagem de sucesso no terminal (erros continuam aparecendo)
@@ -125,7 +136,7 @@ chmod +x bitwarden_pdf.py
 | --- | --- | --- |
 | `entrada` | Arquivo de exportação `.json` ou `.csv` (nativo do Bitwarden ou formato simples). | obrigatório |
 | `-o`, `--saida` | Caminho do PDF de saída. A extensão `.pdf` é adicionada automaticamente se faltar ou for outra. Pastas são criadas se não existirem. | `credenciais-bitwarden.pdf` |
-| `--titulo` | Título exibido na capa e no cabeçalho das páginas. | `Cofre de Credenciais` |
+| `--titulo` | Título exibido no cabeçalho das páginas. | `Cofre de Credenciais` |
 | `-q`, `--quiet` | Não exibe a mensagem de sucesso. | desligado |
 | `--version` | Mostra a versão do script. | — |
 | `-h`, `--help` | Mostra a ajuda. | — |
@@ -144,8 +155,8 @@ python bitwarden_pdf.py examples/exemplo-simples.csv -o exemplo-simples.pdf
 
 | Arquivo | Formato | Observação |
 | --- | --- | --- |
-| [`examples/exemplo-bitwarden.json`](examples/exemplo-bitwarden.json) | JSON nativo do Bitwarden | 5 logins e 1 nota segura (ignorada) |
-| [`examples/exemplo-bitwarden.csv`](examples/exemplo-bitwarden.csv) | CSV nativo do Bitwarden | 3 logins e 1 nota (ignorada) |
+| [`examples/exemplo-bitwarden.json`](examples/exemplo-bitwarden.json) | JSON nativo do Bitwarden | 8 registros: 5 logins, 1 nota segura, 1 cartão e 1 identidade — todos incluídos |
+| [`examples/exemplo-bitwarden.csv`](examples/exemplo-bitwarden.csv) | CSV nativo do Bitwarden | 5 registros: 3 logins, 1 nota e 1 cartão — todos incluídos |
 | [`examples/exemplo-simples.csv`](examples/exemplo-simples.csv) | CSV simples em português | separado por `;` |
 | [`examples/exemplo-simples.json`](examples/exemplo-simples.json) | JSON simples em português | lista de objetos |
 
@@ -153,7 +164,7 @@ python bitwarden_pdf.py examples/exemplo-simples.csv -o exemplo-simples.pdf
 
 ### 1. Exportação nativa do Bitwarden em JSON
 
-O script percorre `items[]` e aproveita os itens de login:
+**Logins**
 
 | Bitwarden (JSON) | Campo no PDF |
 | --- | --- |
@@ -162,7 +173,17 @@ O script percorre `items[]` e aproveita os itens de login:
 | `items[].login.password` | Senha |
 | `items[].notes` | Observações |
 
-Itens que não são login (notas seguras, cartões, identidades, chaves SSH) são ignorados e contabilizados no aviso de itens ignorados.
+**Outros tipos de item**
+
+| Tipo no Bitwarden | Dados incluídos |
+| --- | --- |
+| Nota segura (`type: 2`) | Nome e conteúdo em `notes` |
+| Cartão (`type: 3`) | `card.cardholderName`, `card.brand`, `card.number`, `card.expMonth`/`card.expYear`, `card.code` e `notes` |
+| Identidade (`type: 4`) | `identity.firstName`/`middleName`/`lastName`, `email`, `username`, `phone`, `address1`/`address2`, `city`, `state`, `postalCode`, `country`, `company`, `ssn`, `passportNumber`, `licenseNumber` e `notes` |
+| Chave SSH (`type: 5`) | `sshKey.fingerprint`, `sshKey.publicKey`, `sshKey.privateKey` e `notes` |
+| Campos personalizados | `fields[].name` e `fields[].value` (em **Detalhes**) |
+
+Itens de qualquer tipo que tenham ao menos um dado válido são incluídos no PDF — o script **não ignora** notas seguras, cartões, identidades ou chaves SSH. Apenas entradas realmente vazias ou malformadas são descartadas.
 
 ### 2. Exportação nativa do Bitwarden em CSV
 
@@ -175,7 +196,9 @@ Colunas reconhecidas:
 | `login_password` | Senha |
 | `notes` | Observações |
 
-Linhas com `type` diferente de login (`note`, `card`, `identity`, `ssh_key` etc.) são ignoradas. O separador pode ser vírgula, ponto e vírgula, tabulação ou pipe — o script detecta automaticamente. Codificação UTF-8 (com ou sem BOM) e `cp1252` são aceitas.
+Linhas com `type` diferente de `login` (`note`, `card`, `identity`, `ssh_key` etc.) **também são incluídas**, com os dados disponíveis nas colunas do CSV (nome, observações etc.). Como o CSV do Bitwarden não traz todos os campos de cartões/identidades/chaves, use o JSON se quiser esses detalhes completos.
+
+O separador pode ser vírgula, ponto e vírgula, tabulação ou pipe — o script detecta automaticamente. Codificação UTF-8 (com ou sem BOM) e `cp1252` são aceitas.
 
 ### 3. Formato simples (JSON ou CSV)
 
@@ -214,17 +237,19 @@ Também é possível usar um único objeto JSON (sem lista) ou um objeto contend
 
 ## Como o PDF é organizado
 
-- **Capa (página 1):** título, selo “Documento privado”, quantidade de registros, data/hora de geração, nome e formato do arquivo de origem, aviso de segurança e o início do índice.
-- **Índice:** traz o número de cada registro, o nome e a página exata. Com até **10 registros**, tudo cabe na capa; a partir daí, o índice continua em páginas extras antes dos registros.
-- **Uma página por credencial:** cada registro começa em uma página nova. O nome fica em destaque; e-mail/usuário, senha e observações ficam em blocos visualmente separados (cinza, âmbar e branco com faixa azul).
-- **Observações longas:** continuam nas páginas seguintes com o rótulo `OBSERVAÇÕES (CONTINUAÇÃO)` e um cabeçalho de continuação com o nome do registro.
-- **Campos longos:** senhas são quebradas caractere a caractere (sem alterar o conteúdo); e-mails, nomes e observações quebram por palavra e por caractere quando necessário.
-- **Observações vazias:** aparece “Nenhuma observação registrada.”, e a caixa continua ocupando o espaço restante da página para anotações manuais.
-- **Rodapé:** aviso de documento privado, data/hora e `Página X de Y`.
+- **Sem capa e sem índice:** a página 1 começa direto no primeiro registro.
+- **Vários registros por página:** o layout foi compactado para aproveitar o espaço. Em registros típicos, cabem **4 credenciais completas por página A4**.
+- **Cabeçalho:** título do documento, ícone de cadeado e total de registros.
+- **Bloco do registro:** número em destaque, nome, selo do tipo e cartões separados para os campos. Registros na mesma página são separados por uma linha discreta.
+- **Campos vazios:** em logins, e-mail e senha ausentes mostram um aviso em cinza; em notas, cartões, identidades e chaves SSH, apenas os campos existentes são exibidos.
+- **Observações:** a caixa tem altura conforme o conteúdo (uma linha quando vazia, mais linhas quando necessário) e não ocupa o restante da página. Em logins sem observação aparece “Nenhuma observação registrada.”.
+- **Detalhes:** cartões, identidades, chaves SSH e campos personalizados aparecem em um cartão `DETALHES`, com rótulo e valor alinhados em colunas.
+- **Textos longos:** observações e detalhes longos continuam nas páginas seguintes com o cabeçalho `CONTINUAÇÃO` e o rótulo `OBSERVAÇÕES (CONTINUAÇÃO)` ou `DETALHES (CONTINUAÇÃO)`. Senhas são quebradas caractere a caractere sem alterar o conteúdo.
+- **Rodapé:** aviso de documento privado, data/hora de geração e `Página X de Y`.
 
 ## Segurança e privacidade
 
-> **Importante:** o PDF gerado contém suas senhas em **texto puro**. Ele não é criptografado.
+> **Importante:** o PDF gerado contém suas senhas, códigos de cartão, documentos e chaves em **texto puro**. Ele não é criptografado.
 
 - **Processamento 100% local.** O script não acessa a internet, não faz upload e não envia dados para lugar nenhum.
 - **Permissão restrita:** em Linux/macOS, o PDF é criado com permissão `0600` (somente o seu usuário pode ler/escrever). No Windows, as permissões seguem as do sistema de arquivos; salve em uma pasta protegida.
@@ -245,9 +270,10 @@ Este projeto **não substitui o Bitwarden** nem deve ser usado como única cópi
 | Mensagem / situação | O que fazer |
 | --- | --- |
 | `Este JSON está criptografado/protegido por senha e não pode ser lido.` | Exporte novamente **sem proteção por senha** ou use a exportação em **CSV**. |
-| `Nenhum item de login com dados foi encontrado no JSON.` | O arquivo pode estar vazio, ter só notas/cartões ou não ser uma exportação do Bitwarden. Confira o conteúdo. |
+| `Nenhum item com dados foi encontrado no JSON.` | O arquivo pode estar vazio ou não ser uma exportação do Bitwarden. Confira o conteúdo. |
 | `CSV sem colunas reconhecidas... Colunas encontradas: ...` | Renomeie os cabeçalhos para um dos nomes aceitos (por exemplo, `nome`, `email`, `senha`, `observações`). |
-| `Nenhum registro de credencial válido foi encontrado no CSV.` | O CSV pode conter apenas linhas vazias ou itens que não são login. |
+| `Nenhum registro de credencial válido foi encontrado no CSV.` | O CSV pode conter apenas linhas vazias. |
+| `Aviso: N item(ns) vazio(s) ou inválido(s) foram ignorados.` | Algumas entradas do arquivo não tinham nenhum dado aproveitável ou não eram objetos válidos. Os demais registros foram incluídos normalmente. |
 | Acentos aparecem errados | Salve o arquivo como **UTF-8**. O script também tenta `cp1252`, mas UTF-8 é o formato mais seguro. |
 | `ModuleNotFoundError: No module named 'reportlab'` | Ative o ambiente virtual e rode `pip install -r requirements.txt`. |
 | `Fonte ausente: .../assets/fonts/...` | A pasta `assets/fonts` não foi copiada por completo. Clone o repositório novamente ou restaure os arquivos `.ttf`. |
@@ -263,12 +289,14 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-A suíte tem **56 testes** cobrindo:
+A suíte tem **61 testes** cobrindo:
 
-- leitura de JSON nativo do Bitwarden, JSON genérico e JSON criptografado;
-- leitura de CSV nativo, CSV simples com `;`, tabulação, BOM, `cp1252` e linhas inválidas;
-- geração do PDF com capa, índice, registros, metadados, permissões e substituição de caracteres sem suporte;
-- paginação de observações longas, senhas/e-mails longos e múltiplas páginas de índice;
+- leitura de JSON nativo do Bitwarden (logins, notas seguras, cartões, identidades, chaves SSH e campos personalizados), JSON genérico e JSON criptografado;
+- leitura de CSV nativo (incluindo linhas que não são login), CSV simples com `;`, tabulação, BOM, `cp1252` e linhas inválidas;
+- geração do PDF compacto, sem capa/índice, com vários registros por página;
+- altura das observações conforme o conteúdo e paginação de observações/detalhes longos;
+- quebra de senhas, e-mails, nomes e chaves longas sem perda de texto;
+- metadados, permissões restritas e substituição de caracteres sem suporte;
 - CLI: saída padrão sem senhas, modo `--quiet`, título personalizado e códigos de erro.
 
 O workflow [`tests.yml`](.github/workflows/tests.yml) roda a suíte automaticamente no GitHub Actions a cada push, em Python 3.10, 3.11, 3.12 e 3.13.
@@ -277,19 +305,19 @@ Estrutura do projeto:
 
 ```text
 bitwarden-pdf-exporter/
-├── bitwarden_pdf.py           # script principal (leitura + geração do PDF + CLI)
-├── .github/workflows/tests.yml # integração contínua (pytest no GitHub Actions)
+├── bitwarden_pdf.py            # script principal (leitura + geração do PDF + CLI)
 ├── assets/
-│   └── fonts/                 # DejaVu Sans, DejaVu Sans Bold, DejaVu Sans Mono + licença
+│   └── fonts/                  # DejaVu Sans, DejaVu Sans Bold, DejaVu Sans Mono + licença
 ├── docs/
-│   └── preview.png            # prévia usada no README (dados fictícios)
-├── examples/                  # arquivos de exemplo fictícios (JSON e CSV)
+│   └── preview.png             # prévia usada no README (dados fictícios)
+├── examples/                   # arquivos de exemplo fictícios (JSON e CSV)
 ├── tests/
 │   ├── test_parsers.py
 │   └── test_pdf.py
-├── requirements.txt           # dependência de execução (reportlab)
-├── requirements-dev.txt       # dependências de desenvolvimento/testes
-├── pyproject.toml             # configuração do pytest
+├── .github/workflows/tests.yml # integração contínua (pytest no GitHub Actions)
+├── requirements.txt            # dependência de execução (reportlab)
+├── requirements-dev.txt        # dependências de desenvolvimento/testes
+├── pyproject.toml              # configuração do pytest
 ├── LICENSE
 └── README.md
 ```
@@ -297,7 +325,8 @@ bitwarden-pdf-exporter/
 ## Limitações
 
 - **Não descriptografa** exportações JSON protegidas por senha do Bitwarden.
-- Inclui apenas **itens de login** e somente os campos **nome, e-mail/usuário, senha e observações**. Sites/URIs, códigos TOTP, campos personalizados, anexos, cartões, identidades, notas seguras e chaves SSH não entram no PDF.
+- Inclui os campos mapeados de logins, notas seguras, cartões, identidades, chaves SSH e campos personalizados. **Sites/URIs, códigos TOTP, anexos e preferências internas** (como `reprompt` ou favoritos) não entram no PDF.
+- No CSV nativo, cartões, identidades e chaves SSH entram apenas com os dados presentes nas colunas do CSV (nome, observações etc.); para os detalhes completos desses tipos, exporte em **JSON**.
 - O PDF **não é criptografado nem protegido por senha**.
 - Caracteres sem suporte nas fontes DejaVu (como emojis) são exibidos como `[U+XXXX]` — por exemplo, `🔐` vira `[U+1F510]` — e o terminal mostra um aviso com a quantidade de substituições. O texto comum em português, acentos, cifrões e símbolos típicos de senha são suportados. Se sua senha tiver emojis, confira o PDF e prefira manter a versão original no Bitwarden.
 - A ordem dos registros é a mesma do arquivo de exportação; duplicatas não são removidas.

@@ -114,11 +114,58 @@
       "folderId": "f1a2b3c4-0000-4000-8000-000000000001",
       "type": 2,
       "reprompt": 0,
-      "name": "Nota segura (exemplo) — deve ser ignorada",
-      "notes": "Esta nota segura não é um login e não aparece no PDF.",
+      "name": "Nota segura (exemplo) — recuperação",
+      "notes": "Conteúdo fictício de uma nota segura.\nPerguntas de recuperação de exemplo: cidade natal e primeiro animal de estimação.",
       "favorite": false,
       "secureNote": {
         "type": 0
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "organizationId": null,
+      "folderId": "f1a2b3c4-0000-4000-8000-000000000001",
+      "type": 3,
+      "reprompt": 0,
+      "name": "Cartão de exemplo (fictício)",
+      "notes": "Cartão virtual usado apenas em demonstrações.",
+      "favorite": false,
+      "card": {
+        "cardholderName": "NOME FICTÍCIO DE EXEMPLO",
+        "brand": "Visa",
+        "number": "0000 0000 0000 0000",
+        "expMonth": "12",
+        "expYear": "2030",
+        "code": "000"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "organizationId": null,
+      "folderId": "f1a2b3c4-0000-4000-8000-000000000001",
+      "type": 4,
+      "reprompt": 0,
+      "name": "Identidade de exemplo (fictícia)",
+      "notes": "",
+      "favorite": false,
+      "identity": {
+        "title": "Sr.",
+        "firstName": "Fulano",
+        "middleName": "de Exemplo",
+        "lastName": "Fictício",
+        "address1": "Rua Exemplo, 100",
+        "address2": "Apto 0",
+        "city": "Cidade Exemplo",
+        "state": "EX",
+        "postalCode": "00000-000",
+        "country": "Brasil",
+        "company": "Empresa Exemplo Ltda.",
+        "email": "fulano@exemplo.com",
+        "phone": "(00) 0000-0000",
+        "ssn": "000.000.000-00",
+        "username": "fulano.exemplo",
+        "passportNumber": "XX000000",
+        "licenseNumber": "000000000"
       }
     }
   ]

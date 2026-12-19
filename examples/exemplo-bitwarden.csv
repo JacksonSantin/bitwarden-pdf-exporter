@@ -3,4 +3,5 @@ Pessoal,0,login,E-mail pessoal (exemplo),"Conta usada para cadastros em lojas e 
 Recuperação: telefone antigo.",,0,https://mail.exemplo.com,voce@exemplo.com,Exemplo#Email2026,
 Trabalho,1,login,GitHub (exemplo),"Conta de demonstração. Chave SSH cadastrada no notebook pessoal.",,0,https://github.com,usuario-exemplo,Exemplo!GitHub2026,
 Pessoal,0,login,Streaming de música (exemplo),,,0,,voce@exemplo.com,Exemplo&Musica2026,
-Pessoal,0,note,Nota segura (exemplo) — deve ser ignorada,"Esta nota segura não é um login.",,0,,,,
+Pessoal,0,note,Nota segura (exemplo),"Conteúdo fictício de uma nota segura incluída no PDF.",,0,,,,
+Pessoal,0,card,Cartão de exemplo (fictício),"Item de cartão incluído no PDF.",,0,,,,

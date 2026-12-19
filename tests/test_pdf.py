@@ -46,7 +46,7 @@ def sample_credentials() -> list[bw.Credential]:
     ]
 
 
-def test_generate_pdf_is_organized_and_has_correct_pages(
+def test_generate_pdf_is_compact_and_has_no_cover_or_index(
     tmp_path: Path, sample_credentials: list[bw.Credential]
 ) -> None:
     output = tmp_path / "saida.pdf"
@@ -58,50 +58,111 @@ def test_generate_pdf_is_organized_and_has_correct_pages(
         generated_at=FIXED_DATE,
     )
 
-    assert pages == 3
+    assert pages == 1
     assert output.exists()
     documents = _pdf_text(output)
-    assert len(documents) == 3
+    assert len(documents) == 1
+    text = documents[0]
 
-    cover, first_page, second_page = documents
+    # Sem capa e sem índice: o PDF começa direto nos registros.
+    assert "Índice" not in text
+    assert "DOCUMENTO PRIVADO" not in text
+    assert "Este PDF contém senhas em texto puro." not in text
+    assert "COFRE DE CREDENCIAIS" in text
+    assert "2 REGISTROS" in text
 
-    # Capa: título, resumo, aviso e índice com os números de página corretos.
-    assert "Cofre de" in cover
-    assert "Credenciais" in cover
-    assert "DOCUMENTO PRIVADO" in cover
-    assert "2 registros" in cover
-    assert "Este PDF contém senhas em texto puro." in cover
-    assert "18/12/2026" in cover
-    assert "14:30" in cover
-    assert "exemplo.json" in cover
-    assert "Formato JSON" in cover
-    assert "E-mail pessoal (exemplo)" in cover
-    assert "GitHub (exemplo)" in cover
-    assert "Página 1 de 3" in cover
+    # Os dois registros cabem na mesma página, com os campos separados.
+    assert "01" in text
+    assert "02" in text
+    assert "E-mail pessoal (exemplo)" in text
+    assert "voce@exemplo.com" in text
+    assert "Exemplo#Email2026" in text
+    assert "Conta usada em cadastros." in text
+    assert "Recuperação: telefone antigo." in text
+    assert "GitHub (exemplo)" in text
+    assert "usuario-exemplo" in text
+    assert "Exemplo!GitHub2026" in text
+    assert "Chave SSH cadastrada no notebook." in text
+    assert text.index("E-mail pessoal (exemplo)") < text.index("GitHub (exemplo)")
+    assert "Página 1 de 1" in text
 
-    # Página 2: primeiro registro, com todos os campos separados.
-    assert "REGISTRO 01 / 02" in first_page
-    assert "E-mail pessoal (exemplo)" in first_page
-    assert "voce@exemplo.com" in first_page
-    assert "Exemplo#Email2026" in first_page
-    assert "Conta usada em cadastros." in first_page
-    assert "Recuperação: telefone antigo." in first_page
-    assert "GitHub (exemplo)" not in first_page
-    assert "Página 2 de 3" in first_page
-
-    # Página 3: segundo registro.
-    assert "REGISTRO 02 / 02" in second_page
-    assert "GitHub (exemplo)" in second_page
-    assert "usuario-exemplo" in second_page
-    assert "Exemplo!GitHub2026" in second_page
-    assert "Chave SSH cadastrada no notebook." in second_page
-    assert "E-mail pessoal (exemplo)" not in second_page
-    assert "Página 3 de 3" in second_page
+    plan = bw._build_document_plan(sample_credentials)
+    assert plan.total_pages == 1
+    assert len(plan.pages[0].blocks) == 2
 
     # Metadados não incluem dados sensíveis além do título/subject genérico.
     reader = PdfReader(str(output))
     assert reader.metadata.title == "Cofre de Credenciais"
     assert "Exemplo#Email2026" not in str(reader.metadata)
+
+
+def test_many_compact_records_share_pages(tmp_path: Path) -> None:
+    credentials = [
+        bw.Credential(
+            name=f"Conta de teste {i:02d}",
+            email=f"usuario{i:02d}@exemplo.com",
+            password=f"SenhaExemplo#{i:02d}",
+            notes=f"Observação do registro {i:02d}." if i % 3 == 0 else "",
+        )
+        for i in range(1, 13)
+    ]
+
+    plan = bw._build_document_plan(credentials)
+    assert 1 < plan.total_pages < len(credentials)
+    assert len(plan.pages[0].blocks) >= 3
+
+    output = tmp_path / "muitos-registros.pdf"
+    pages = bw.generate_pdf(
+        credentials,
+        output,
+        source_name="grande.json",
+        source_format="JSON",
+        generated_at=FIXED_DATE,
+    )
+    documents = _pdf_text(output)
+
+    assert pages == plan.total_pages == len(documents)
+    assert "Índice" not in documents[0]
+    assert "Conta de teste 01" in documents[0]
+    assert "Conta de teste 02" in documents[0]
+
+    combined = _compact("\n".join(documents))
+    positions = [combined.find(f"Contadeteste{i:02d}") for i in range(1, 13)]
+    assert all(position >= 0 for position in positions)
+    assert positions == sorted(positions)
+
+    for page_no, page_text in enumerate(documents, start=1):
+        assert f"Página {page_no} de {pages}" in page_text
+
+
+def test_notes_box_height_tracks_content_instead_of_filling_page(
+    tmp_path: Path,
+) -> None:
+    short = bw.Credential(
+        name="Conta curta", email="a@exemplo.com", password="senha", notes=""
+    )
+    long = bw.Credential(
+        name="Conta longa",
+        email="b@exemplo.com",
+        password="senha",
+        notes="Linha 1\nLinha 2\nLinha 3",
+    )
+    short_layout = bw._prepare_record(short)
+    long_layout = bw._prepare_record(long)
+
+    short_segments = bw._pending_segments(short_layout)
+    long_segments = bw._pending_segments(long_layout)
+    short_notes = next(seg for seg in short_segments if seg.kind == "notes")
+    long_notes = next(seg for seg in long_segments if seg.kind == "notes")
+
+    short_h = bw._segment_height("notes", len(short_notes.lines))
+    long_h = bw._segment_height("notes", len(long_notes.lines))
+    assert short_h == pytest.approx(bw.CARD_FIXED + bw.VALUE_LEADING)
+    assert long_h == pytest.approx(bw.CARD_FIXED + 3 * bw.VALUE_LEADING)
+    assert short_h < long_h < 150
+
+    output = tmp_path / "altura.pdf"
+    assert bw.generate_pdf([short, long], output, generated_at=FIXED_DATE) == 1
 
 
 def test_output_file_has_restricted_permissions(
@@ -123,7 +184,7 @@ def test_generate_pdf_overwrites_existing_file(
 
     pages = bw.generate_pdf(sample_credentials, output)
 
-    assert pages == 3
+    assert pages == 1
     assert output.read_bytes().startswith(b"%PDF-")
     if os.name != "nt":
         assert stat.S_IMODE(output.stat().st_mode) == 0o600
@@ -147,13 +208,13 @@ def test_long_notes_flow_to_continuation_pages_without_loss(tmp_path: Path) -> N
     pages = bw.generate_pdf([credential], output, generated_at=FIXED_DATE)
     documents = _pdf_text(output)
 
-    assert pages >= 4
+    assert pages >= 3
     assert len(documents) == pages
-    assert "REGISTRO 01 / 01" in documents[1]
-    assert "CONTINUAÇÃO" in documents[2]
-    assert "OBSERVAÇÕES (CONTINUAÇÃO)" in documents[2]
+    assert "Conta com observações muito longas" in documents[0]
+    assert "OBSERVAÇÕES (CONTINUAÇÃO)" in "\n".join(documents[1:])
+    assert "CONTINUAÇÃO" in "\n".join(documents[1:])
 
-    body = _compact("\n".join(documents[1:]))
+    body = _compact("\n".join(documents))
     positions = [
         body.find(f"Linha{i:03d}deobservação") for i in range(1, line_count + 1)
     ]
@@ -163,6 +224,39 @@ def test_long_notes_flow_to_continuation_pages_without_loss(tmp_path: Path) -> N
 
     for page_no in range(1, pages + 1):
         assert f"Página {page_no} de {pages}" in documents[page_no - 1]
+
+
+def test_long_details_flow_to_continuation_pages_without_loss(tmp_path: Path) -> None:
+    line_count = 80
+    private_key = "\n".join(
+        f"linha {i:03d} da chave privada fictícia de demonstração"
+        for i in range(1, line_count + 1)
+    )
+    credential = bw.Credential(
+        name="Chave SSH longa (fictícia)",
+        kind="ssh_key",
+        details=(
+            ("Impressão digital", "SHA256:exemplo"),
+            ("Chave privada", private_key),
+        ),
+    )
+
+    output = tmp_path / "chave-longa.pdf"
+    pages = bw.generate_pdf([credential], output, generated_at=FIXED_DATE)
+    documents = _pdf_text(output)
+
+    assert pages >= 2
+    assert "CHAVE SSH" in documents[0]
+    assert "DETALHES (CONTINUAÇÃO)" in "\n".join(documents[1:])
+    assert "CONTINUAÇÃO" in "\n".join(documents[1:])
+
+    body = _compact("\n".join(documents))
+    positions = [
+        body.find(f"linha{i:03d}dachaveprivadafictícia")
+        for i in range(1, line_count + 1)
+    ]
+    assert all(position >= 0 for position in positions)
+    assert positions == sorted(positions)
 
 
 def test_long_password_and_email_wrap_without_truncation(tmp_path: Path) -> None:
@@ -179,7 +273,8 @@ def test_long_password_and_email_wrap_without_truncation(tmp_path: Path) -> None
     bw.generate_pdf([credential], output, generated_at=FIXED_DATE)
     documents = _pdf_text(output)
 
-    compact = _compact(documents[1])
+    assert len(documents) == 1
+    compact = _compact(documents[0])
     assert _compact(long_email) in compact
     assert _compact(long_password) in compact
 
@@ -199,63 +294,35 @@ def test_long_names_are_wrapped_or_shortened_without_breaking_layout(
     pages = bw.generate_pdf(credentials, output, generated_at=FIXED_DATE)
     documents = _pdf_text(output)
 
-    assert pages == 2
-    assert "Conta" in documents[1]
-    assert "REGISTRO 01 / 01" in documents[1]
-    # O título não pode invadir o rodapé nem gerar página extra.
-    assert len(documents) == 2
+    assert pages == 1
+    assert "Conta" in documents[0]
+    assert "Página 1 de 1" in documents[0]
 
 
-def test_index_gets_extra_page_and_correct_record_page_numbers(tmp_path: Path) -> None:
-    credentials = [
-        bw.Credential(
-            name=f"Conta de teste {i:02d}",
-            email=f"usuario{i:02d}@exemplo.com",
-            password=f"SenhaExemplo#{i:02d}",
-            notes=f"Observação do registro {i:02d}." if i % 2 == 0 else "",
-        )
-        for i in range(1, 15)
-    ]
-
-    plan = bw._build_document_plan(credentials)
-    assert plan.cover_pages == 2
-    assert plan.record_start_pages[0] == 3
-    assert plan.record_start_pages[-1] == 3 + 13
-    assert plan.total_pages == 2 + 14
-
-    output = tmp_path / "muitos-registros.pdf"
-    pages = bw.generate_pdf(
-        credentials,
-        output,
-        source_name="grande.json",
-        source_format="JSON",
-        generated_at=FIXED_DATE,
-    )
+def test_non_login_items_are_printed_with_their_data(tmp_path: Path) -> None:
+    result = bw.load_file(EXAMPLES / "exemplo-bitwarden.json")
+    output = tmp_path / "completo.pdf"
+    pages = bw.generate_pdf(result.credentials, output, generated_at=FIXED_DATE)
     documents = _pdf_text(output)
+    text = "\n".join(documents)
+    compact = _compact(text)
 
-    assert pages == plan.total_pages == len(documents)
-    assert "Índice" in documents[0]
-    assert "14 registros" in documents[0]
-    assert "Conta de teste 01" in documents[0]
-    assert "Conta de teste 10" in documents[0]
-    assert "Conta de teste 11" not in documents[0]
-
-    # Segunda página do índice, com os registros restantes.
-    assert "Índice" in documents[1]
-    assert "Registros 11–14 de 14" in documents[1]
-    assert "Conta de teste 11" in documents[1]
-    assert "Conta de teste 14" in documents[1]
-    assert "Página 2 de 16" in documents[1]
-
-    # O primeiro registro deve começar exatamente na página 3, como no índice.
-    assert "Conta de teste 01" in documents[2]
-    assert "REGISTRO 01 / 14" in documents[2]
-    assert "Página 3 de 16" in documents[2]
-
-    # O último registro deve começar na página 16.
-    assert "Conta de teste 14" in documents[15]
-    assert "REGISTRO 14 / 14" in documents[15]
-    assert "Página 16 de 16" in documents[15]
+    assert pages == len(documents)
+    assert "NOTA SEGURA" in text
+    assert "CARTÃO" in text
+    assert "IDENTIDADE" in text
+    assert "Nota segura (exemplo)" in text
+    assert "Conteúdo fictício de uma nota segura." in text
+    assert "Cartão de exemplo (fictício)" in text
+    assert _compact("NOME FICTÍCIO DE EXEMPLO") in compact
+    assert _compact("0000 0000 0000 0000") in compact
+    assert _compact("12/2030") in compact
+    assert _compact("CÓDIGO DE SEGURANÇA") in compact
+    assert "Identidade de exemplo (fictícia)" in text
+    assert "fulano@exemplo.com" in text
+    assert _compact("Fulano de Exemplo Fictício") in compact
+    assert _compact("Rua Exemplo, 100, Apto 0") in compact
+    assert "Página 1 de " + str(pages) in documents[0]
 
 
 def test_custom_title_and_metadata(
@@ -268,8 +335,8 @@ def test_custom_title_and_metadata(
     )
     documents = _pdf_text(output)
 
-    assert _compact(title) in _compact(documents[0])
-    assert _compact(title.upper()) in _compact(documents[1])
+    assert _compact(title.upper()) in _compact(documents[0])
+    assert "Cofre de" not in documents[0]
     reader = PdfReader(str(output))
     assert reader.metadata.title == title
 
@@ -310,7 +377,7 @@ def test_unsupported_characters_are_shown_as_unicode_codepoints(
     assert "3 caractere(s) sem suporte na fonte" in captured.out
     assert "🔐" not in captured.out
 
-    text = _pdf_text(output)[1]
+    text = _pdf_text(output)[0]
     assert "Conta [U+1F600] de teste" in text
     assert "Senha[U+1F510]#123" in text
     assert "Funciona ✓" in text
@@ -346,16 +413,16 @@ def test_generate_pdf_creates_parent_directories(
 
 
 @pytest.mark.parametrize(
-    ("filename", "expected_records", "expected_pages"),
+    ("filename", "expected_records"),
     [
-        ("exemplo-bitwarden.json", 5, 6),
-        ("exemplo-bitwarden.csv", 3, 4),
-        ("exemplo-simples.csv", 3, 4),
-        ("exemplo-simples.json", 3, 4),
+        ("exemplo-bitwarden.json", 8),
+        ("exemplo-bitwarden.csv", 5),
+        ("exemplo-simples.csv", 3),
+        ("exemplo-simples.json", 3),
     ],
 )
 def test_example_files_generate_valid_pdfs(
-    tmp_path: Path, filename: str, expected_records: int, expected_pages: int
+    tmp_path: Path, filename: str, expected_records: int
 ) -> None:
     output = tmp_path / f"{filename}.pdf"
     exit_code = bw.main([str(EXAMPLES / filename), "-o", str(output), "-q"])
@@ -363,13 +430,17 @@ def test_example_files_generate_valid_pdfs(
     assert exit_code == 0
     assert output.is_file()
     reader = PdfReader(str(output))
-    assert len(reader.pages) == expected_pages
+    loaded = bw.load_file(EXAMPLES / filename)
+    plan = bw._build_document_plan(loaded.credentials)
+    assert len(loaded.credentials) == expected_records
+    assert len(reader.pages) == plan.total_pages
     text = "\n".join(page.extract_text() or "" for page in reader.pages)
     assert (
-        f"{expected_records} {'registro' if expected_records == 1 else 'registros'}"
+        f"{expected_records} {'REGISTRO' if expected_records == 1 else 'REGISTROS'}"
         in text
     )
-    assert "Página 1 de " + str(expected_pages) in text
+    assert "Página 1 de " + str(plan.total_pages) in text
+    assert "Índice" not in text
 
 
 def test_cli_end_to_end_does_not_print_secrets(
@@ -382,8 +453,8 @@ def test_cli_end_to_end_does_not_print_secrets(
     assert exit_code == 0
     assert output.with_suffix(".pdf").is_file()
     assert "PDF gerado:" in captured.out
-    assert "Registros: 5 | Páginas: 6" in captured.out
-    assert "1 item(ns) sem dados de login foram ignorados" in captured.out
+    assert "Registros: 8 | Páginas:" in captured.out
+    assert "ignorados" not in captured.out
     assert captured.err == ""
 
     # Nenhuma senha de exemplo pode aparecer na saída do terminal.
@@ -401,7 +472,7 @@ def test_cli_end_to_end_does_not_print_secrets(
     original = json.loads(
         (EXAMPLES / "exemplo-bitwarden.json").read_text(encoding="utf-8")
     )
-    assert len(original["items"]) == 6
+    assert len(original["items"]) == 8
 
 
 def test_cli_quiet_suppresses_success_output(
@@ -462,7 +533,7 @@ def test_cli_custom_title(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert exit_code == 0
     assert captured.out == ""
     documents = _pdf_text(output)
-    assert _compact("Minhas contas pessoais") in _compact(documents[0])
+    assert _compact("Minhas contas pessoais".upper()) in _compact(documents[0])
     assert "Cofre de" not in documents[0]
 
 

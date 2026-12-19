@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Gera um PDF organizado a partir de uma exportação JSON ou CSV do Bitwarden.
 
-O script aceita exportações nativas do Bitwarden (JSON ou CSV) e também
-arquivos simples com os campos nome, e-mail/usuário, senha e observações.
-Todo o processamento é local: nenhum dado é enviado para a internet.
+O PDF é compacto (sem capa ou índice, com vários registros por página) e inclui
+logins, notas seguras, cartões, identidades, chaves SSH e campos personalizados.
+O script também aceita arquivos simples com os campos nome, e-mail/usuário,
+senha e observações. Todo o processamento é local: nenhum dado é enviado para
+a internet.
 
 Uso:
     python bitwarden_pdf.py exportacao.json
@@ -16,12 +18,12 @@ import argparse
 import csv
 import io
 import json
-import math
 import os
 import re
 import sys
 import tempfile
 import unicodedata
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -35,7 +37,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 DEFAULT_TITLE = "Cofre de Credenciais"
 DEFAULT_OUTPUT = "credenciais-bitwarden.pdf"
@@ -67,63 +69,44 @@ CARD_BG = HexColor("#F8FAFC")
 AMBER_BG = HexColor("#FFF8E7")
 AMBER_LINE = HexColor("#F0D28A")
 AMBER_TEXT = HexColor("#855700")
-COVER_SUBTITLE = HexColor("#C7D7F5")
-COVER_BADGE_BG = HexColor("#173763")
-COVER_BADGE_LINE = HexColor("#2B4F80")
-DOT = HexColor("#CBD5E1")
-
 PAGE_W, PAGE_H = A4
 MARGIN_X = 18 * mm
 CONTENT_W = PAGE_W - 2 * MARGIN_X
 CONTENT_TOP = PAGE_H - 30 * mm
 CONTENT_BOTTOM = 23.5 * mm
-CONTINUATION_HEADER_H = 43.0
 
-CARD_PAD_X = 14.0
-CARD_PAD_TOP = 13.0
-CARD_PAD_BOTTOM = 13.0
-CARD_LABEL_H = 10.0
-CARD_LABEL_GAP = 6.0
-CARD_RADIUS = 8.0
-CARD_GAP = 11.0
-VALUE_LEADING = 16.0
+# Layout compacto: vários registros por página e caixas com altura conforme o
+# conteúdo (sem ocupar o restante da página).
+CARD_PAD_X = 11.0
+CARD_PAD_TOP = 7.0
+CARD_PAD_BOTTOM = 7.0
+CARD_LABEL_H = 8.0
+CARD_LABEL_GAP = 3.5
+CARD_RADIUS = 7.0
+CARD_GAP = 5.0
+VALUE_LEADING = 12.8
+DETAIL_LEADING = 12.4
 CARD_FIXED = CARD_PAD_TOP + CARD_LABEL_H + CARD_LABEL_GAP + CARD_PAD_BOTTOM
+RECORD_GAP = 12.0
 
-NAME_LABEL_H = 13.0
-NAME_GAP = 17.0
+NAME_OFFSET = 28.0
+RECORD_HEADER_EXTRA = 2.0
+CONTINUATION_HEADER_H = 29.0
 
-LABEL_SIZE = 7.4
-LABEL_LEADING = 9.0
-LABEL_TRACKING = 0.9
+TYPE_PILL_H = 13.0
+TYPE_PILL_FONT_SIZE = 6.2
+TYPE_PILL_TRACKING = 0.5
+TYPE_PILL_PAD_X = 7.0
 
-VALUE_SIZE = 11.0
-PASSWORD_SIZE = 10.5
-NOTES_SIZE = 10.5
+LABEL_SIZE = 6.5
+LABEL_TRACKING = 0.8
 
-# Geometria da capa e do índice
-HERO_H = 119 * mm
-LOCK_CX = PAGE_W - 41 * mm
-LOCK_CY = PAGE_H - 58 * mm
-LOCK_CIRCLE_R = 31 * mm
-TITLE_FIRST_BASELINE = PAGE_H - 43 * mm
-
-STATS_TOP = PAGE_H - 110 * mm
-STATS_H = 27 * mm
-STATS_GAP = 4 * mm
-STATS_BOTTOM = STATS_TOP - STATS_H
-
-WARN_TOP = STATS_BOTTOM - 5 * mm
-WARN_H = 15.5 * mm
-WARN_BOTTOM = WARN_TOP - WARN_H
-
-COVER_INDEX_TITLE_BASELINE = WARN_BOTTOM - 10.3 * mm
-COVER_INDEX_RULE_Y = COVER_INDEX_TITLE_BASELINE - 3.3 * mm
-COVER_INDEX_TOP = COVER_INDEX_RULE_Y - 3.0 * mm
-INDEX_BOTTOM = 22 * mm
-INDEX_CONT_TOP = PAGE_H - 52 * mm
-INDEX_ROW_H = 27.0
-COVER_INDEX_CAP = int((COVER_INDEX_TOP - INDEX_BOTTOM) // INDEX_ROW_H)
-INDEX_PAGE_CAP = int((INDEX_CONT_TOP - INDEX_BOTTOM) // INDEX_ROW_H)
+VALUE_SIZE = 9.8
+PASSWORD_SIZE = 9.6
+NOTES_SIZE = 9.4
+DETAIL_SIZE = 9.2
+DETAIL_LABEL_SIZE = 6.3
+DETAIL_LABEL_GAP = 7.0
 
 # ---------------------------------------------------------------------------
 # Erros e modelos
@@ -136,12 +119,19 @@ class ParseError(ValueError):
 
 @dataclass(frozen=True)
 class Credential:
-    """Um registro de credencial que será impresso no PDF."""
+    """Um registro que será impresso no PDF.
+
+    ``kind`` diferencia logins de notas seguras, cartões, identidades e chaves
+    SSH. ``details`` guarda pares (rótulo, valor) desses outros tipos e de
+    campos personalizados, preservando todos os dados do item.
+    """
 
     name: str
     email: str = ""
     password: str = ""
     notes: str = ""
+    kind: str = "login"
+    details: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -217,24 +207,43 @@ CONTAINER_KEYS = {
     "logins",
 }
 
-NON_LOGIN_TYPES = {
-    "2",
-    "3",
-    "4",
-    "5",
-    "note",
-    "nota",
-    "secure_note",
-    "securenote",
-    "card",
-    "cartao",
-    "identity",
-    "identidade",
-    "ssh_key",
+TYPE_TO_KIND = {
+    "1": "login",
+    "login": "login",
+    "2": "note",
+    "note": "note",
+    "nota": "note",
+    "nota_segura": "note",
+    "secure_note": "note",
+    "securenote": "note",
+    "3": "card",
+    "card": "card",
+    "cartao": "card",
+    "4": "identity",
+    "identity": "identity",
+    "identidade": "identity",
+    "5": "ssh_key",
+    "ssh_key": "ssh_key",
+    "sshkey": "ssh_key",
+    "chave_ssh": "ssh_key",
+}
+
+KIND_LABELS = {
+    "login": "LOGIN",
+    "note": "NOTA SEGURA",
+    "card": "CARTÃO",
+    "identity": "IDENTIDADE",
+    "ssh_key": "CHAVE SSH",
+    "other": "ITEM",
 }
 
 USERNAME_KEYS = {"username", "user", "usuario", "email", "e_mail", "login_username"}
 PASSWORD_KEYS = {"password", "senha", "pass", "passwd", "login_password"}
+LOGIN_KEYS = {"login"}
+CARD_KEYS = {"card", "cartao"}
+IDENTITY_KEYS = {"identity", "identidade"}
+SSH_KEY_KEYS = {"sshkey", "ssh_key", "chave_ssh"}
+NOTE_KEYS = {"securenote", "secure_note", "nota_segura"}
 
 
 def _normalize_key(key: Any) -> str:
@@ -246,6 +255,16 @@ def _normalize_key(key: Any) -> str:
     text = re.sub(r"[\s\-./]+", "_", text)
     text = re.sub(r"_+", "_", text).strip("_")
     return text
+
+
+def _kind_from_type(value: Any) -> str | None:
+    if value is None:
+        return None
+    return TYPE_TO_KIND.get(_normalize_key(value))
+
+
+def _kind_label(kind: str) -> str:
+    return KIND_LABELS.get(kind, KIND_LABELS["login"])
 
 
 def _decode_bytes(raw: bytes) -> str:
@@ -318,27 +337,77 @@ def _to_text(value: Any) -> str:
     return str(value)
 
 
+def _find_nested_dict(
+    normalized: Sequence[tuple[str, Any]], keys: set[str]
+) -> dict[str, Any] | None:
+    for key, value in normalized:
+        if key in keys and isinstance(value, dict):
+            return {_normalize_key(k): v for k, v in value.items()}
+    return None
+
+
+def _clean_detail(value: Any) -> str:
+    text = _clean_multiline(_to_text(value)).strip()
+    return text
+
+
+def _add_detail(
+    details: list[tuple[str, str]],
+    seen: set[tuple[str, str]],
+    label: str,
+    value: Any,
+) -> None:
+    clean_label = _clean_name(label) or "Campo"
+    clean_value = _clean_detail(value)
+    if not clean_value:
+        return
+    pair = (clean_label, clean_value)
+    if pair not in seen:
+        seen.add(pair)
+        details.append(pair)
+
+
+def _format_expiry(month: Any, year: Any) -> str:
+    month_text = _to_text(month).strip()
+    year_text = _to_text(year).strip()
+    if month_text.isdigit() and len(month_text) == 1:
+        month_text = month_text.zfill(2)
+    if month_text and year_text:
+        return f"{month_text}/{year_text}"
+    return month_text or year_text
+
+
 def _parse_json_item(item: dict[str, Any]) -> Credential | None:
-    """Extrai uma credencial de um objeto JSON (nativo ou genérico)."""
+    """Extrai um registro de um objeto JSON (nativo ou genérico)."""
 
     normalized: list[tuple[str, Any]] = [
         (_normalize_key(key), value) for key, value in item.items()
     ]
 
-    nested_login: dict[str, Any] | None = None
-    for key, value in normalized:
-        if key == "login" and isinstance(value, dict):
-            nested_login = {_normalize_key(k): v for k, v in value.items()}
-            break
+    nested_login = _find_nested_dict(normalized, LOGIN_KEYS)
+    nested_card = _find_nested_dict(normalized, CARD_KEYS)
+    nested_identity = _find_nested_dict(normalized, IDENTITY_KEYS)
+    nested_ssh = _find_nested_dict(normalized, SSH_KEY_KEYS)
+    nested_note = _find_nested_dict(normalized, NOTE_KEYS)
 
-    # Itens nativos do Bitwarden que não são logins (notas, cartões etc.).
-    if nested_login is None:
-        for key, value in normalized:
-            if (
-                key in {"type", "tipo"}
-                and str(value).strip().lower() in NON_LOGIN_TYPES
-            ):
-                return None
+    explicit_type = next(
+        (value for key, value in normalized if key in {"type", "tipo"}), None
+    )
+    if nested_login is not None:
+        kind = "login"
+    else:
+        kind = _kind_from_type(explicit_type)
+        if kind is None or kind == "login":
+            if nested_card is not None:
+                kind = "card"
+            elif nested_identity is not None:
+                kind = "identity"
+            elif nested_ssh is not None:
+                kind = "ssh_key"
+            elif nested_note is not None:
+                kind = "note"
+            else:
+                kind = "login"
 
     values: dict[str, str | None] = {
         "name": None,
@@ -347,13 +416,14 @@ def _parse_json_item(item: dict[str, Any]) -> Credential | None:
         "notes": None,
     }
     recognized = False
+    details: list[tuple[str, str]] = []
+    seen_details: set[tuple[str, str]] = set()
 
     for key, value in normalized:
         field_name = ALIAS_TO_FIELD.get(key)
         if not field_name:
             continue
         if isinstance(value, dict) and key == "login":
-            # O objeto "login" aninhado é tratado logo abaixo.
             continue
         recognized = True
         if values[field_name] is None:
@@ -382,6 +452,105 @@ def _parse_json_item(item: dict[str, Any]) -> Credential | None:
         if not (values["password"] or ""):
             values["password"] = nested_password
 
+    if nested_note is not None:
+        recognized = True
+        if not (values["notes"] or "").strip():
+            nested_notes = _clean_detail(nested_note.get("notes", ""))
+            if nested_notes:
+                values["notes"] = nested_notes
+
+    if nested_card is not None:
+        recognized = True
+        _add_detail(
+            details,
+            seen_details,
+            "Titular",
+            nested_card.get("cardholdername", nested_card.get("cardholder_name")),
+        )
+        _add_detail(details, seen_details, "Bandeira", nested_card.get("brand"))
+        _add_detail(details, seen_details, "Número", nested_card.get("number"))
+        _add_detail(
+            details,
+            seen_details,
+            "Validade",
+            _format_expiry(nested_card.get("expmonth"), nested_card.get("expyear")),
+        )
+        _add_detail(
+            details,
+            seen_details,
+            "Código de segurança",
+            nested_card.get("code", nested_card.get("cvv")),
+        )
+
+    if nested_identity is not None:
+        recognized = True
+        if not (values["email"] or "").strip():
+            nested_email = _clean_email(_to_text(nested_identity.get("email", "")))
+            if nested_email:
+                values["email"] = nested_email
+        full_name = " ".join(
+            part.strip()
+            for part in (
+                _to_text(nested_identity.get("firstname", "")),
+                _to_text(nested_identity.get("middlename", "")),
+                _to_text(nested_identity.get("lastname", "")),
+            )
+            if part.strip()
+        )
+        _add_detail(details, seen_details, "Nome completo", full_name)
+        _add_detail(details, seen_details, "Tratamento", nested_identity.get("title"))
+        _add_detail(details, seen_details, "Usuário", nested_identity.get("username"))
+        _add_detail(details, seen_details, "Telefone", nested_identity.get("phone"))
+        _add_detail(details, seen_details, "Empresa", nested_identity.get("company"))
+        address = ", ".join(
+            part.strip()
+            for part in (
+                _to_text(nested_identity.get("address1", "")),
+                _to_text(nested_identity.get("address2", "")),
+            )
+            if part.strip()
+        )
+        _add_detail(details, seen_details, "Endereço", address)
+        city = _to_text(nested_identity.get("city", "")).strip()
+        state = _to_text(nested_identity.get("state", "")).strip()
+        if city and state:
+            _add_detail(details, seen_details, "Cidade / Estado", f"{city} - {state}")
+        else:
+            _add_detail(details, seen_details, "Cidade / Estado", city or state)
+        _add_detail(details, seen_details, "CEP", nested_identity.get("postalcode"))
+        _add_detail(details, seen_details, "País", nested_identity.get("country"))
+        _add_detail(details, seen_details, "CPF / SSN", nested_identity.get("ssn"))
+        _add_detail(
+            details, seen_details, "Passaporte", nested_identity.get("passportnumber")
+        )
+        _add_detail(details, seen_details, "CNH", nested_identity.get("licensenumber"))
+
+    if nested_ssh is not None:
+        recognized = True
+        # A ordem deixa os dados mais curtos primeiro e a chave privada por último.
+        _add_detail(
+            details, seen_details, "Impressão digital", nested_ssh.get("fingerprint")
+        )
+        _add_detail(details, seen_details, "Chave pública", nested_ssh.get("publickey"))
+        _add_detail(
+            details, seen_details, "Chave privada", nested_ssh.get("privatekey")
+        )
+
+    for key, value in normalized:
+        if key != "fields" or not isinstance(value, list):
+            continue
+        recognized = True
+        for custom_field in value:
+            if not isinstance(custom_field, dict):
+                continue
+            field_data = {_normalize_key(k): v for k, v in custom_field.items()}
+            _add_detail(
+                details,
+                seen_details,
+                _to_text(field_data.get("name", "")) or "Campo",
+                field_data.get("value", ""),
+            )
+
     if not recognized:
         return None
 
@@ -390,10 +559,17 @@ def _parse_json_item(item: dict[str, Any]) -> Credential | None:
     password = _clean_password(values["password"] or "")
     notes = _clean_notes(values["notes"] or "")
 
-    if not any((name, email, password, notes)):
+    if not any((name, email, password, notes, details)):
         return None
 
-    return Credential(name=name, email=email, password=password, notes=notes)
+    return Credential(
+        name=name,
+        email=email,
+        password=password,
+        notes=notes,
+        kind=kind,
+        details=tuple(details),
+    )
 
 
 def parse_json_text(text: str) -> LoadResult:
@@ -445,7 +621,7 @@ def parse_json_text(text: str) -> LoadResult:
 
     if not credentials:
         raise ParseError(
-            "Nenhum item de login com dados foi encontrado no JSON. "
+            "Nenhum item com dados foi encontrado no JSON. "
             "Verifique se o arquivo é uma exportação de credenciais do Bitwarden."
         )
 
@@ -522,17 +698,17 @@ def parse_csv_text(text: str) -> LoadResult:
         if not row or not any(str(value).strip() for value in row):
             continue
 
+        kind = "login"
         if native_login_csv and type_index is not None:
-            row_type = row[type_index].strip().lower() if type_index < len(row) else ""
-            if row_type in NON_LOGIN_TYPES:
-                skipped += 1
-                continue
+            row_type = row[type_index].strip() if type_index < len(row) else ""
+            kind = _kind_from_type(row_type) or "login"
 
         credential = Credential(
             name=_clean_name(cell(row, "name")),
             email=_clean_email(cell(row, "email")),
             password=_clean_password(cell(row, "password")),
             notes=_clean_notes(cell(row, "notes")),
+            kind=kind,
         )
         if not any(
             (credential.name, credential.email, credential.password, credential.notes)
@@ -645,12 +821,15 @@ def _count_unsupported_characters(credentials: Iterable[Credential]) -> int:
 
     total = 0
     for credential in credentials:
-        fields = (
+        fields: list[tuple[str, tuple[str, ...]]] = [
             (credential.name, (FONT_BOLD, FONT_REGULAR)),
             (credential.email, (FONT_REGULAR,)),
             (credential.password, (FONT_MONO,)),
             (credential.notes, (FONT_REGULAR,)),
-        )
+        ]
+        for label, value in credential.details:
+            fields.append((label, (FONT_BOLD,)))
+            fields.append((value, (FONT_REGULAR,)))
         for value, fonts in fields:
             cmaps = _font_cmaps(fonts)
             total += sum(
@@ -815,6 +994,7 @@ def _draw_tracked_text(
 ) -> float:
     """Desenha texto com espaçamento entre letras e retorna a largura usada."""
 
+    c.saveState()
     text_object = c.beginText(x, y)
     text_object.setFont(font_name, font_size)
     text_object.setFillColor(color)
@@ -822,6 +1002,7 @@ def _draw_tracked_text(
         text_object.setCharSpace(tracking)
     text_object.textOut(text)
     c.drawText(text_object)
+    c.restoreState()
     return pdfmetrics.stringWidth(text, font_name, font_size) + tracking * max(
         len(text) - 1, 0
     )
@@ -842,24 +1023,6 @@ def _draw_right_tracked_text(
     )
     _draw_tracked_text(
         c, right_x - width, y, text, font_name, font_size, color, tracking
-    )
-
-
-def _draw_label(
-    c: canvas.Canvas,
-    x: float,
-    line_top: float,
-    text: str,
-    color: Any,
-    *,
-    font_name: str = FONT_BOLD,
-    font_size: float = LABEL_SIZE,
-    leading: float = LABEL_LEADING,
-    tracking: float = LABEL_TRACKING,
-) -> float:
-    baseline = _line_baseline(line_top, font_name, font_size, leading)
-    return _draw_tracked_text(
-        c, x, baseline, text, font_name, font_size, color, tracking
     )
 
 
@@ -940,66 +1103,118 @@ def _draw_lock(
 
 
 # ---------------------------------------------------------------------------
-# Planejamento do layout (uma página por registro; continuação para textos longos)
+# Planejamento do layout: vários registros por página, sem capa ou índice
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DetailLine:
+    label: str
+    value: str
 
 
 @dataclass
 class RecordLayout:
     credential: Credential
     display_name: str
+    kind: str
+    type_label: str
     name_lines: list[str]
     name_size: float
     name_leading: float
     email_lines: list[str]
     email_empty: bool
+    email_label: str
+    show_email: bool
     password_lines: list[str]
     password_empty: bool
+    show_password: bool
+    detail_lines: list[DetailLine]
+    detail_label_col_w: float
     notes_lines: list[str]
     notes_empty: bool
+    show_notes: bool
 
 
 @dataclass
 class Segment:
     kind: str
-    lines: list[str]
+    lines: list[Any]
     top: float
     height: float
-    continued: bool
-    empty: bool
+    continued: bool = False
+    empty: bool = False
+    label_col_w: float = 0.0
+    label: str = ""
 
 
 @dataclass
-class RecordPage:
-    is_continuation_page: bool
-    segments: list[Segment] = field(default_factory=list)
-
-
-@dataclass
-class RecordPlan:
+class PageBlock:
+    record_no: int
     layout: RecordLayout
-    pages: list[RecordPage]
+    header_top: float
+    header_h: float
+    segments: list[Segment]
+    is_continuation: bool
+    gap_before: bool
+    bottom: float
+
+
+@dataclass
+class PagePlan:
+    blocks: list[PageBlock] = field(default_factory=list)
 
 
 @dataclass
 class DocumentPlan:
     layouts: list[RecordLayout]
-    record_plans: list[RecordPlan]
-    record_start_pages: list[int]
-    cover_pages: int
+    pages: list[PagePlan]
     total_pages: int
 
 
+@dataclass
+class _PendingSegment:
+    kind: str
+    lines: list[Any]
+    empty: bool = False
+    continued: bool = False
+    label_col_w: float = 0.0
+    label: str = ""
+
+
 EMAIL_LABEL = "E-MAIL / USUÁRIO"
+EMAIL_LABEL_OTHER = "E-MAIL"
 PASSWORD_LABEL = "SENHA"
 NOTES_LABEL = "OBSERVAÇÕES"
+DETAILS_LABEL = "DETALHES"
 EMAIL_PLACEHOLDER = "E-mail ou usuário não informado."
 PASSWORD_PLACEHOLDER = "Senha não informada."
 NOTES_PLACEHOLDER = "Nenhuma observação registrada."
 
 
+def _type_pill_width(type_label: str) -> float:
+    text_width = _text_width(type_label, FONT_BOLD, TYPE_PILL_FONT_SIZE)
+    return (
+        TYPE_PILL_PAD_X * 2
+        + text_width
+        + TYPE_PILL_TRACKING * max(len(type_label) - 1, 0)
+    )
+
+
+def _record_header_height(layout: RecordLayout) -> float:
+    return max(TYPE_PILL_H, len(layout.name_lines) * layout.name_leading) + (
+        RECORD_HEADER_EXTRA
+    )
+
+
 def _prepare_record(credential: Credential) -> RecordLayout:
     _register_fonts()
+
+    kind = credential.kind or "login"
+    if kind not in KIND_LABELS:
+        kind = "other"
+    type_label = _kind_label(kind)
+
     name = _clean_name(credential.name) or "Sem nome"
     email = _clean_email(credential.email)
     password = _clean_password(credential.password)
@@ -1012,145 +1227,358 @@ def _prepare_record(credential: Credential) -> RecordLayout:
     password, _ = _sanitize_for_font(password, FONT_MONO)
     notes, _ = _sanitize_for_font(notes, FONT_REGULAR)
 
-    # Título: reduz o corpo se necessário para caber em até 3 linhas.
-    chosen_size = 23.0
+    clean_details: list[tuple[str, str]] = []
+    for label, value in credential.details:
+        clean_label = _clean_name(label) or "Campo"
+        clean_value = _clean_multiline(value).strip()
+        if not clean_value:
+            continue
+        clean_label, _ = _sanitize_for_font(clean_label, FONT_BOLD)
+        clean_value, _ = _sanitize_for_font(clean_value, FONT_REGULAR)
+        clean_details.append((clean_label, clean_value))
+
+    pill_w = _type_pill_width(type_label)
+    name_max_w = max(CONTENT_W - NAME_OFFSET - pill_w - 8.0, 90.0)
+
+    chosen_size = 13.0
     name_lines: list[str] = []
-    for size in (23.0, 20.0, 17.5, 15.5, 14.0, 12.5):
-        lines = wrap_text(name, FONT_BOLD, size, CONTENT_W)
+    for size in (13.0, 12.0, 11.0, 10.0, 9.0):
+        lines = wrap_text(name, FONT_BOLD, size, name_max_w)
         chosen_size = size
         name_lines = lines
-        if len(lines) <= 3:
+        if len(lines) <= 2:
             break
-    if len(name_lines) > 5:
-        name_lines = name_lines[:5]
+    if len(name_lines) > 3:
+        name_lines = name_lines[:3]
         name_lines[-1] = truncate_text(
-            name_lines[-1] + "…", FONT_BOLD, chosen_size, CONTENT_W
+            name_lines[-1] + "…", FONT_BOLD, chosen_size, name_max_w
         )
-    name_leading = chosen_size * 1.28
+    name_leading = chosen_size * 1.22
 
     email_max_w = CONTENT_W - 2 * CARD_PAD_X
     password_max_w = CONTENT_W - 2 * CARD_PAD_X
     notes_max_w = CONTENT_W - 2 * CARD_PAD_X - 4.0
 
+    email_label = EMAIL_LABEL if kind == "login" else EMAIL_LABEL_OTHER
     email_empty = not email
-    email_lines = wrap_text(
-        email or EMAIL_PLACEHOLDER, FONT_REGULAR, VALUE_SIZE, email_max_w
+    show_email = kind == "login" or bool(email)
+    email_lines = (
+        wrap_text(email or EMAIL_PLACEHOLDER, FONT_REGULAR, VALUE_SIZE, email_max_w)
+        if show_email
+        else []
     )
 
     password_empty = not password
-    if password_empty:
+    show_password = kind == "login" or bool(password)
+    if not show_password:
+        password_lines = []
+    elif password_empty:
         password_lines = wrap_text(
             PASSWORD_PLACEHOLDER, FONT_REGULAR, VALUE_SIZE, password_max_w
         )
     else:
         password_lines = wrap_password(password, password_max_w)
 
+    detail_lines: list[DetailLine] = []
+    detail_label_col_w = 0.0
+    if clean_details:
+        details_available_w = CONTENT_W - 2 * CARD_PAD_X
+        raw_col_w = (
+            max(
+                _text_width(label.upper(), FONT_BOLD, DETAIL_LABEL_SIZE)
+                for label, _ in clean_details
+            )
+            + DETAIL_LABEL_GAP
+        )
+        detail_label_col_w = min(raw_col_w, details_available_w * 0.42)
+        detail_value_w = max(details_available_w - detail_label_col_w, 60.0)
+        for label, value in clean_details:
+            shown_label = truncate_text(
+                label.upper(),
+                FONT_BOLD,
+                DETAIL_LABEL_SIZE,
+                max(detail_label_col_w - DETAIL_LABEL_GAP, 20.0),
+            )
+            wrapped = wrap_text(value, FONT_REGULAR, DETAIL_SIZE, detail_value_w)
+            for index, line in enumerate(wrapped or [""]):
+                detail_lines.append(
+                    DetailLine(label=shown_label if index == 0 else "", value=line)
+                )
+
     notes_empty = not notes
-    notes_lines = wrap_text(
-        notes or NOTES_PLACEHOLDER, FONT_REGULAR, NOTES_SIZE, notes_max_w
+    show_notes = kind in {"login", "note"} or bool(notes)
+    notes_lines = (
+        wrap_text(notes or NOTES_PLACEHOLDER, FONT_REGULAR, NOTES_SIZE, notes_max_w)
+        if show_notes
+        else []
     )
 
     return RecordLayout(
-        credential=Credential(name=name, email=email, password=password, notes=notes),
+        credential=Credential(
+            name=name,
+            email=email,
+            password=password,
+            notes=notes,
+            kind=kind,
+            details=tuple(clean_details),
+        ),
         display_name=name,
+        kind=kind,
+        type_label=type_label,
         name_lines=name_lines or ["Sem nome"],
         name_size=chosen_size,
         name_leading=name_leading,
-        email_lines=email_lines or [EMAIL_PLACEHOLDER],
+        email_lines=email_lines,
         email_empty=email_empty,
-        password_lines=password_lines or [PASSWORD_PLACEHOLDER],
+        email_label=email_label,
+        show_email=show_email,
+        password_lines=password_lines,
         password_empty=password_empty,
-        notes_lines=notes_lines or [NOTES_PLACEHOLDER],
+        show_password=show_password,
+        detail_lines=detail_lines,
+        detail_label_col_w=detail_label_col_w,
+        notes_lines=notes_lines,
         notes_empty=notes_empty,
+        show_notes=show_notes,
     )
 
 
-def _paginate_record(layout: RecordLayout) -> RecordPlan:
-    pages: list[RecordPage] = [RecordPage(is_continuation_page=False)]
-    current = pages[0]
+def _pending_segments(layout: RecordLayout) -> list[_PendingSegment]:
+    segments: list[_PendingSegment] = []
+    if layout.show_email:
+        segments.append(
+            _PendingSegment(
+                kind="email",
+                lines=list(layout.email_lines),
+                empty=layout.email_empty,
+                label=layout.email_label,
+            )
+        )
+    if layout.show_password:
+        segments.append(
+            _PendingSegment(
+                kind="password",
+                lines=list(layout.password_lines),
+                empty=layout.password_empty,
+            )
+        )
+    if layout.detail_lines:
+        segments.append(
+            _PendingSegment(
+                kind="details",
+                lines=list(layout.detail_lines),
+                label_col_w=layout.detail_label_col_w,
+            )
+        )
+    if layout.show_notes:
+        segments.append(
+            _PendingSegment(
+                kind="notes", lines=list(layout.notes_lines), empty=layout.notes_empty
+            )
+        )
+    if not segments:
+        segments.append(
+            _PendingSegment(kind="notes", lines=[NOTES_PLACEHOLDER], empty=True)
+        )
+    return segments
 
-    cursor = CONTENT_TOP - (
-        NAME_LABEL_H + len(layout.name_lines) * layout.name_leading + NAME_GAP
+
+def _segment_leading(kind: str) -> float:
+    return DETAIL_LEADING if kind == "details" else VALUE_LEADING
+
+
+def _segment_height(kind: str, line_count: int) -> float:
+    return CARD_FIXED + line_count * _segment_leading(kind)
+
+
+def _total_record_height(
+    layout: RecordLayout, segments: Sequence[_PendingSegment]
+) -> float:
+    header_h = _record_header_height(layout)
+    content_h = sum(_segment_height(seg.kind, len(seg.lines)) for seg in segments)
+    gaps_h = CARD_GAP * len(segments)
+    return header_h + content_h + gaps_h
+
+
+def _place_whole_record(
+    page: PagePlan,
+    layout: RecordLayout,
+    record_no: int,
+    segments: Sequence[_PendingSegment],
+    top: float,
+    gap_before: bool,
+) -> float:
+    header_h = _record_header_height(layout)
+    y = top - header_h - CARD_GAP
+    placed: list[Segment] = []
+    for index, pending in enumerate(segments):
+        if index > 0:
+            y -= CARD_GAP
+        height = _segment_height(pending.kind, len(pending.lines))
+        placed.append(
+            Segment(
+                kind=pending.kind,
+                lines=list(pending.lines),
+                top=y,
+                height=height,
+                continued=pending.continued,
+                empty=pending.empty,
+                label_col_w=pending.label_col_w,
+                label=pending.label,
+            )
+        )
+        y -= height
+    page.blocks.append(
+        PageBlock(
+            record_no=record_no,
+            layout=layout,
+            header_top=top,
+            header_h=header_h,
+            segments=placed,
+            is_continuation=False,
+            gap_before=gap_before,
+            bottom=y,
+        )
     )
+    return y
 
-    blocks: list[tuple[str, list[str], bool]] = [
-        ("email", layout.email_lines, layout.email_empty),
-        ("password", layout.password_lines, layout.password_empty),
-        ("notes", layout.notes_lines, layout.notes_empty),
-    ]
 
-    for kind, lines, empty in blocks:
-        if not lines:
-            lines = [""]
-        index = 0
-        continued = False
-        while index < len(lines):
-            available = cursor - CONTENT_BOTTOM
-            fit = int((available - CARD_FIXED) // VALUE_LEADING)
-            if fit < 1:
-                current = RecordPage(is_continuation_page=True)
-                pages.append(current)
-                cursor = CONTENT_TOP - CONTINUATION_HEADER_H
-                continue
+def _split_long_record(
+    pages: list[PagePlan],
+    layout: RecordLayout,
+    record_no: int,
+    segments: Sequence[_PendingSegment],
+) -> float:
+    pending = deque(segments)
+    first_fragment = True
+    last_bottom = CONTENT_TOP
 
-            take = min(fit, len(lines) - index)
-            chunk = lines[index : index + take]
-            is_last_chunk = index + take >= len(lines)
+    while pending:
+        page = pages[-1]
+        header_h = (
+            _record_header_height(layout) if first_fragment else CONTINUATION_HEADER_H
+        )
+        header_top = CONTENT_TOP
+        y = header_top - header_h - CARD_GAP
+        placed: list[Segment] = []
 
-            if kind == "notes":
-                # A caixa de observações ocupa o restante da página; se o texto
-                # continuar, a próxima página retoma de onde parou.
-                height = available
-            else:
-                height = CARD_FIXED + take * VALUE_LEADING
+        while pending:
+            seg = pending[0]
+            leading = _segment_leading(seg.kind)
+            candidate_top = y if not placed else y - CARD_GAP
+            available = candidate_top - CONTENT_BOTTOM
+            max_lines = int((available - CARD_FIXED) // leading)
+            if max_lines < 1:
+                break
 
-            current.segments.append(
+            take = min(max_lines, len(seg.lines))
+            chunk = seg.lines[:take]
+            height = CARD_FIXED + take * leading
+            placed.append(
                 Segment(
-                    kind=kind,
+                    kind=seg.kind,
                     lines=chunk,
-                    top=cursor,
+                    top=candidate_top,
                     height=height,
-                    continued=continued,
-                    empty=empty,
+                    continued=seg.continued,
+                    empty=seg.empty,
+                    label_col_w=seg.label_col_w,
+                    label=seg.label,
                 )
             )
-            cursor = cursor - height - CARD_GAP
-            index += take
-            continued = True
+            y = candidate_top - height
 
-            if not is_last_chunk:
-                current = RecordPage(is_continuation_page=True)
-                pages.append(current)
-                cursor = CONTENT_TOP - CONTINUATION_HEADER_H
+            if take >= len(seg.lines):
+                pending.popleft()
+            else:
+                seg.lines = seg.lines[take:]
+                seg.continued = True
+                break
 
-    return RecordPlan(layout=layout, pages=pages)
+        if not placed:
+            # Garantia de progresso caso a geometria mude no futuro.
+            seg = pending[0]
+            leading = _segment_leading(seg.kind)
+            chunk = seg.lines[:1]
+            if not seg.lines:
+                pending.popleft()
+                continue
+            height = CARD_FIXED + leading
+            placed.append(
+                Segment(
+                    kind=seg.kind,
+                    lines=chunk,
+                    top=y,
+                    height=height,
+                    continued=seg.continued,
+                    empty=seg.empty,
+                    label_col_w=seg.label_col_w,
+                    label=seg.label,
+                )
+            )
+            y -= height
+            if len(seg.lines) <= 1:
+                pending.popleft()
+            else:
+                seg.lines = seg.lines[1:]
+                seg.continued = True
 
+        page.blocks.append(
+            PageBlock(
+                record_no=record_no,
+                layout=layout,
+                header_top=header_top,
+                header_h=header_h,
+                segments=placed,
+                is_continuation=not first_fragment,
+                gap_before=False,
+                bottom=y,
+            )
+        )
+        last_bottom = y
+        first_fragment = False
 
-def _cover_page_count(record_count: int) -> int:
-    if record_count <= COVER_INDEX_CAP:
-        return 1
-    remaining = record_count - COVER_INDEX_CAP
-    return 1 + math.ceil(remaining / INDEX_PAGE_CAP)
+        if pending:
+            pages.append(PagePlan())
+            # A próxima página começa vazia; seus blocos não têm separador.
+            pages[-1].blocks.clear()
+
+    return last_bottom
 
 
 def _build_document_plan(credentials: Sequence[Credential]) -> DocumentPlan:
     layouts = [_prepare_record(credential) for credential in credentials]
-    record_plans = [_paginate_record(layout) for layout in layouts]
-    cover_pages = _cover_page_count(len(layouts))
+    pages: list[PagePlan] = [PagePlan()]
+    cursor = CONTENT_TOP
+    full_capacity = CONTENT_TOP - CONTENT_BOTTOM
 
-    record_start_pages: list[int] = []
-    next_page = cover_pages + 1
-    for plan in record_plans:
-        record_start_pages.append(next_page)
-        next_page += len(plan.pages)
+    for record_index, layout in enumerate(layouts):
+        record_no = record_index + 1
+        segments = _pending_segments(layout)
+        total_h = _total_record_height(layout, segments)
+        page = pages[-1]
+        gap_before = bool(page.blocks)
+        available = cursor - CONTENT_BOTTOM - (RECORD_GAP if gap_before else 0.0)
 
-    return DocumentPlan(
-        layouts=layouts,
-        record_plans=record_plans,
-        record_start_pages=record_start_pages,
-        cover_pages=cover_pages,
-        total_pages=next_page - 1,
-    )
+        if total_h <= available:
+            top = cursor - (RECORD_GAP if gap_before else 0.0)
+            cursor = _place_whole_record(
+                page, layout, record_no, segments, top, gap_before
+            )
+        elif total_h <= full_capacity:
+            if page.blocks:
+                page = PagePlan()
+                pages.append(page)
+            cursor = _place_whole_record(
+                page, layout, record_no, segments, CONTENT_TOP, False
+            )
+        else:
+            if page.blocks:
+                page = PagePlan()
+                pages.append(page)
+            cursor = _split_long_record(pages, layout, record_no, segments)
+
+    return DocumentPlan(layouts=layouts, pages=pages, total_pages=len(pages))
 
 
 # ---------------------------------------------------------------------------
@@ -1223,410 +1651,95 @@ def _draw_brand_header(c: canvas.Canvas, title: str, right_text: str) -> None:
     c.restoreState()
 
 
-def _cover_title(title: str) -> tuple[list[str], float, float]:
-    title = _clean_name(title) or DEFAULT_TITLE
-    title, _ = _sanitize_for_font(title, FONT_BOLD)
-    if title == DEFAULT_TITLE:
-        return ["Cofre de", "Credenciais"], 31.0, 39.0
-
-    max_width = CONTENT_W - 58 * mm
-    chosen_size = 26.0
-    chosen_lines = [title]
-    for size in (28.0, 25.0, 22.0, 19.0, 17.0, 15.0):
-        lines = wrap_text(title, FONT_BOLD, size, max_width)
-        chosen_size = size
-        chosen_lines = lines
-        if len(lines) <= 2 or (len(lines) <= 3 and size <= 22.0):
-            break
-    if len(chosen_lines) > 3:
-        chosen_lines = chosen_lines[:3]
-        chosen_lines[-1] = truncate_text(
-            chosen_lines[-1] + "…", FONT_BOLD, chosen_size, max_width
-        )
-    return chosen_lines, chosen_size, chosen_size * 1.25
-
-
-def _draw_index_rows(
-    c: canvas.Canvas,
-    rows: Sequence[tuple[int, str, int]],
-    top: float,
+def _draw_type_pill(
+    c: canvas.Canvas, type_label: str, right_x: float, center_y: float
 ) -> None:
-    if not rows:
-        return
+    pill_w = _type_pill_width(type_label)
+    x = right_x - pill_w
+    bottom = center_y - TYPE_PILL_H / 2.0
 
-    for row_offset, (record_no, name, page_no) in enumerate(rows):
-        row_top = top - row_offset * INDEX_ROW_H
-        center_y = row_top - INDEX_ROW_H / 2.0
-        baseline = center_y - 3.5
-
-        # Número do registro
-        c.saveState()
-        c.setFont(FONT_MONO, 8.0)
-        c.setFillColor(BLUE)
-        c.drawString(MARGIN_X, baseline + 0.5, f"{record_no:02d}")
-
-        # Nome do registro
-        name_x = MARGIN_X + 25.0
-        page_text = str(page_no)
-        page_text_w = _text_width(page_text, FONT_BOLD, 9.5)
-        page_right = PAGE_W - MARGIN_X
-        leader_end = page_right - page_text_w - 9.0
-        max_name_w = max(leader_end - 10.0 - name_x, 40.0)
-        shown_name = truncate_text(name, FONT_REGULAR, 10.0, max_name_w)
-        name_w = _text_width(shown_name, FONT_REGULAR, 10.0)
-
-        c.setFont(FONT_REGULAR, 10.0)
-        c.setFillColor(INK)
-        c.drawString(name_x, baseline, shown_name)
-
-        # Linha pontilhada até o número da página
-        leader_start = name_x + name_w + 7.0
-        if leader_end - leader_start > 8.0:
-            c.setStrokeColor(DOT)
-            c.setLineWidth(0.9)
-            c.setLineCap(1)
-            c.setDash([0.6, 3.2], 0)
-            c.line(leader_start, baseline + 2.8, leader_end, baseline + 2.8)
-            c.setDash([], 0)
-
-        # Número da página
-        c.setFont(FONT_BOLD, 9.5)
-        c.setFillColor(NAVY)
-        c.drawRightString(page_right, baseline, page_text)
-        c.restoreState()
-
-
-def _draw_index_heading(
-    c: canvas.Canvas,
-    baseline: float,
-    rule_y: float,
-    right_text: str,
-) -> None:
     c.saveState()
-    c.setFont(FONT_BOLD, 15.0)
-    c.setFillColor(NAVY)
-    c.drawString(MARGIN_X, baseline, "Índice")
-    c.setFont(FONT_REGULAR, 8.3)
-    c.setFillColor(MUTED)
-    c.drawRightString(PAGE_W - MARGIN_X, baseline + 0.5, right_text)
-    c.setStrokeColor(LINE)
-    c.setLineWidth(0.7)
-    c.line(MARGIN_X, rule_y, PAGE_W - MARGIN_X, rule_y)
-    c.restoreState()
-
-
-def _draw_stat_card(
-    c: canvas.Canvas,
-    x: float,
-    top: float,
-    width: float,
-    label: str,
-    value: str,
-    *,
-    value_size: float = 17.0,
-    subtitle: str | None = None,
-) -> None:
-    c.saveState()
-    c.setFillColor(WHITE)
-    c.setStrokeColor(LINE)
-    c.setLineWidth(0.8)
-    c.roundRect(x, top - STATS_H, width, STATS_H, 9.0, stroke=1, fill=1)
-
-    _draw_label(
-        c,
-        x + 13.0,
-        top - 7.5 * mm,
-        label,
-        MUTED,
-        font_size=6.6,
-        leading=8.0,
-        tracking=0.9,
+    c.setFillColor(BLUE_SOFT)
+    c.roundRect(x, bottom, pill_w, TYPE_PILL_H, TYPE_PILL_H / 2.0, stroke=0, fill=1)
+    baseline = _line_baseline(
+        bottom + TYPE_PILL_H, FONT_BOLD, TYPE_PILL_FONT_SIZE, TYPE_PILL_H
     )
-
-    value_baseline = top - 18.0 * mm
-    c.setFont(FONT_BOLD, value_size)
-    c.setFillColor(NAVY)
-    c.drawString(x + 13.0, value_baseline, value)
-
-    if subtitle:
-        c.setFont(FONT_REGULAR, 7.6)
-        c.setFillColor(MUTED)
-        c.drawString(x + 13.0, top - 23.2 * mm, subtitle)
+    text_w = _text_width(type_label, FONT_BOLD, TYPE_PILL_FONT_SIZE) + (
+        TYPE_PILL_TRACKING * max(len(type_label) - 1, 0)
+    )
+    _draw_tracked_text(
+        c,
+        x + (pill_w - text_w) / 2.0,
+        baseline,
+        type_label,
+        FONT_BOLD,
+        TYPE_PILL_FONT_SIZE,
+        BLUE,
+        tracking=TYPE_PILL_TRACKING,
+    )
     c.restoreState()
 
 
-def _draw_cover_page(
+def _draw_record_header(
     c: canvas.Canvas,
-    *,
-    plan: DocumentPlan,
-    page_no: int,
-    index_page_index: int,
-    generated_at: datetime,
-    title: str,
-    source_name: str,
-    source_format: str,
+    layout: RecordLayout,
+    record_no: int,
+    top: float,
+    header_h: float,
 ) -> None:
-    total_records = len(plan.layouts)
+    first_line_center = top - layout.name_leading / 2.0
+    badge_text = f"{record_no:02d}"
+    badge_w = max(22.0, _text_width(badge_text, FONT_BOLD, 7.0) + 10.0)
+    badge_h = 14.0
+    badge_bottom = first_line_center - badge_h / 2.0
 
-    if index_page_index == 0:
-        # ----- Painel principal (hero) -----
-        c.saveState()
-        clip = c.beginPath()
-        clip.rect(0, PAGE_H - HERO_H, PAGE_W, HERO_H)
-        c.clipPath(clip, stroke=0, fill=0)
+    c.saveState()
+    c.setFillColor(BLUE)
+    c.roundRect(MARGIN_X, badge_bottom, badge_w, badge_h, 4.5, stroke=0, fill=1)
+    c.setFont(FONT_BOLD, 7.0)
+    c.setFillColor(WHITE)
+    c.drawCentredString(MARGIN_X + badge_w / 2.0, first_line_center - 2.4, badge_text)
+    c.restoreState()
 
-        c.setFillColor(NAVY)
-        c.rect(0, PAGE_H - HERO_H, PAGE_W, HERO_H, stroke=0, fill=1)
-
-        # Círculos decorativos
-        c.setFillColor(NAVY_2)
-        c.circle(LOCK_CX, LOCK_CY, LOCK_CIRCLE_R, stroke=0, fill=1)
-        c.setStrokeColor(NAVY_RING)
-        c.setLineWidth(1.0)
-        c.circle(LOCK_CX, LOCK_CY, LOCK_CIRCLE_R + 7.5 * mm, stroke=1, fill=0)
-        c.setFillColor(NAVY_RING)
-        c.circle(LOCK_CX + 37 * mm, LOCK_CY - 39 * mm, 2.0, stroke=0, fill=1)
-        c.circle(LOCK_CX - 39 * mm, LOCK_CY + 34 * mm, 1.5, stroke=0, fill=1)
-
-        # Cadeado em destaque
-        _draw_lock(
-            c,
-            LOCK_CX,
-            LOCK_CY - 1.0,
-            35 * mm,
-            body_color=WHITE,
-            shackle_color=WHITE,
-            keyhole_color=NAVY,
-        )
-        c.restoreState()
-
-        # Selo "DOCUMENTO PRIVADO"
-        badge_text = "DOCUMENTO PRIVADO"
-        badge_tracking = 1.0
-        badge_font_size = 6.9
-        badge_text_w = _text_width(badge_text, FONT_BOLD, badge_font_size) + (
-            badge_tracking * (len(badge_text) - 1)
-        )
-        badge_x = MARGIN_X
-        badge_h = 7.0 * mm
-        badge_top = PAGE_H - 17 * mm
-        badge_w = 14.0 + 9.0 + 8.0 + badge_text_w + 13.0
-        c.saveState()
-        c.setFillColor(COVER_BADGE_BG)
-        c.setStrokeColor(COVER_BADGE_LINE)
-        c.setLineWidth(0.7)
-        c.roundRect(
-            badge_x,
-            badge_top - badge_h,
-            badge_w,
-            badge_h,
-            10.0,
-            stroke=1,
-            fill=1,
-        )
-        _draw_lock(
-            c,
-            badge_x + 14.0 + 4.0,
-            badge_top - badge_h / 2.0,
-            6.8,
-            body_color=WHITE,
-            shackle_color=WHITE,
-            keyhole_color=COVER_BADGE_BG,
-            draw_keyhole=False,
-        )
-        _draw_tracked_text(
-            c,
-            badge_x + 14.0 + 9.0 + 8.0,
-            badge_top - badge_h / 2.0 - 2.4,
-            badge_text,
-            FONT_BOLD,
-            badge_font_size,
-            WHITE,
-            tracking=badge_tracking,
-        )
-        c.restoreState()
-
-        # Título e subtítulo
-        title_lines, title_size, title_leading = _cover_title(title)
-        baseline = TITLE_FIRST_BASELINE
-        c.saveState()
-        c.setFont(FONT_BOLD, title_size)
-        c.setFillColor(WHITE)
-        for line in title_lines:
-            c.drawString(MARGIN_X, baseline, line)
-            baseline -= title_leading
-
-        subtitle = "Credenciais organizadas para consulta, impressão e arquivo."
-        c.setFont(FONT_REGULAR, 10.2)
-        c.setFillColor(COVER_SUBTITLE)
-        subtitle_baseline = max(
-            TITLE_FIRST_BASELINE - (len(title_lines) - 1) * title_leading - 23.0,
-            643.0,
-        )
-        c.drawString(
-            MARGIN_X,
-            subtitle_baseline,
-            truncate_text(subtitle, FONT_REGULAR, 10.2, CONTENT_W - 58 * mm),
-        )
-        c.restoreState()
-
-        # ----- Cards de resumo -----
-        card_w = (CONTENT_W - 2 * STATS_GAP) / 3.0
-        stats_y = STATS_TOP
-        _draw_stat_card(
-            c,
-            MARGIN_X,
-            stats_y,
-            card_w,
-            "REGISTROS",
-            f"{total_records}",
-            value_size=19.0,
-            subtitle="itens no documento"
-            if total_records != 1
-            else "item no documento",
-        )
-        _draw_stat_card(
-            c,
-            MARGIN_X + card_w + STATS_GAP,
-            stats_y,
-            card_w,
-            "GERADO EM",
-            _format_date(generated_at),
-            value_size=14.5,
-            subtitle=f"às {_format_time(generated_at)}",
-        )
-        source_text = source_name or "arquivo local"
-        source_available_w = card_w - 26.0
-        source_size = 10.0
-        while (
-            source_size > 7.8
-            and _text_width(source_text, FONT_BOLD, source_size) > source_available_w
-        ):
-            source_size -= 0.5
-        shown_source = truncate_text(
-            source_text, FONT_BOLD, source_size, source_available_w
-        )
-        _draw_stat_card(
-            c,
-            MARGIN_X + 2 * (card_w + STATS_GAP),
-            stats_y,
-            card_w,
-            "ARQUIVO DE ORIGEM",
-            shown_source,
-            value_size=source_size,
-            subtitle=f"Formato {source_format or '—'}",
-        )
-
-        # ----- Aviso de segurança -----
-        c.saveState()
-        c.setFillColor(AMBER_BG)
-        c.setStrokeColor(AMBER_LINE)
-        c.setLineWidth(0.8)
-        c.roundRect(
-            MARGIN_X,
-            WARN_BOTTOM,
-            CONTENT_W,
-            WARN_H,
-            8.0,
-            stroke=1,
-            fill=1,
-        )
-        _draw_lock(
-            c,
-            MARGIN_X + 15.0,
-            WARN_BOTTOM + WARN_H / 2.0,
-            9.0,
-            body_color=AMBER_TEXT,
-            shackle_color=AMBER_TEXT,
-            keyhole_color=AMBER_BG,
-        )
-        c.setFont(FONT_BOLD, 8.2)
-        c.setFillColor(AMBER_TEXT)
-        warning_title = "Este PDF contém senhas em texto puro."
-        c.drawString(MARGIN_X + 27.0, WARN_BOTTOM + WARN_H / 2.0 + 1.5, warning_title)
-        c.setFont(FONT_REGULAR, 8.2)
-        c.setFillColor(AMBER_TEXT)
-        warning_text = "Guarde-o em local seguro e não compartilhe."
-        c.drawString(MARGIN_X + 27.0, WARN_BOTTOM + WARN_H / 2.0 - 10.0, warning_text)
-        c.restoreState()
-
-        # ----- Índice (parte inicial, na capa) -----
-        _draw_index_heading(
-            c,
-            COVER_INDEX_TITLE_BASELINE,
-            COVER_INDEX_RULE_Y,
-            f"{total_records} {'registro' if total_records == 1 else 'registros'}",
-        )
-        cover_rows = [
-            (i + 1, plan.layouts[i].display_name, plan.record_start_pages[i])
-            for i in range(min(total_records, COVER_INDEX_CAP))
-        ]
-        _draw_index_rows(c, cover_rows, COVER_INDEX_TOP)
-    else:
-        # ----- Páginas extras de índice -----
-        _draw_brand_header(c, title, "ÍNDICE")
-        start = COVER_INDEX_CAP + (index_page_index - 1) * INDEX_PAGE_CAP
-        end = min(start + INDEX_PAGE_CAP, total_records)
-        _draw_index_heading(
-            c,
-            PAGE_H - 39 * mm,
-            PAGE_H - 44.5 * mm,
-            f"Registros {start + 1}–{end} de {total_records}",
-        )
-        rows = [
-            (i + 1, plan.layouts[i].display_name, plan.record_start_pages[i])
-            for i in range(start, end)
-        ]
-        _draw_index_rows(c, rows, INDEX_CONT_TOP)
-
-    _draw_footer(c, page_no, plan.total_pages, generated_at)
-
-
-def _draw_name_block(c: canvas.Canvas, layout: RecordLayout) -> None:
-    x = MARGIN_X
-    top = CONTENT_TOP
-
-    _draw_label(c, x, top, "NOME", BLUE)
-
-    line_top = top - NAME_LABEL_H
     c.saveState()
     c.setFillColor(INK)
     c.setFont(FONT_BOLD, layout.name_size)
+    line_top = top
     for line in layout.name_lines:
         baseline = _line_baseline(
             line_top, FONT_BOLD, layout.name_size, layout.name_leading
         )
-        c.drawString(x, baseline, line)
+        c.drawString(MARGIN_X + NAME_OFFSET, baseline, line)
         line_top -= layout.name_leading
-
-    accent_y = line_top - 6.2
-    c.setStrokeColor(BLUE)
-    c.setLineWidth(2.2)
-    c.setLineCap(1)
-    c.line(x + 1.1, accent_y, x + 35.0, accent_y)
     c.restoreState()
 
+    _draw_type_pill(c, layout.type_label, PAGE_W - MARGIN_X, first_line_center)
 
-def _draw_continuation_header(c: canvas.Canvas, layout: RecordLayout) -> None:
+
+def _draw_continuation_header(
+    c: canvas.Canvas, layout: RecordLayout, top: float, header_h: float
+) -> None:
     x = MARGIN_X
-    top = CONTENT_TOP
+    bottom = top - header_h
 
     c.saveState()
     c.setFillColor(BLUE)
-    c.roundRect(x, top - 25.0, 2.6, 25.0, 1.3, stroke=0, fill=1)
+    c.roundRect(x, bottom + 2.0, 2.4, header_h - 4.0, 1.2, stroke=0, fill=1)
     c.restoreState()
 
-    _draw_label(c, x + 9.5, top, "CONTINUAÇÃO", BLUE)
+    _draw_tracked_text(
+        c, x + 9.5, top - 7.8, "CONTINUAÇÃO", FONT_BOLD, 6.4, BLUE, tracking=0.8
+    )
 
-    name = truncate_text(layout.display_name, FONT_BOLD, 12.5, CONTENT_W - 12.0)
-    baseline = _line_baseline(top - 13.5, FONT_BOLD, 12.5, 17.0)
+    name = truncate_text(layout.display_name, FONT_BOLD, 10.5, CONTENT_W - 12.0)
+    baseline = _line_baseline(top - 11.0, FONT_BOLD, 10.5, 14.5)
     c.saveState()
-    c.setFont(FONT_BOLD, 12.5)
+    c.setFont(FONT_BOLD, 10.5)
     c.setFillColor(INK)
     c.drawString(x + 9.5, baseline, name)
     c.setStrokeColor(LINE)
     c.setLineWidth(0.6)
-    c.line(x, top - 33.0, x + CONTENT_W, top - 33.0)
+    c.line(x, bottom, x + CONTENT_W, bottom)
     c.restoreState()
 
 
@@ -1641,7 +1754,7 @@ def _draw_segment(c: canvas.Canvas, segment: Segment) -> None:
         fill_color, stroke_color = CARD_BG, LINE
         label_color, value_color = MUTED, INK
         value_font, value_size = FONT_REGULAR, VALUE_SIZE
-        label_text = EMAIL_LABEL
+        label_text = segment.label or EMAIL_LABEL
         label_x = x + CARD_PAD_X
         value_x = x + CARD_PAD_X
     elif kind == "password":
@@ -1650,7 +1763,14 @@ def _draw_segment(c: canvas.Canvas, segment: Segment) -> None:
         value_font = FONT_REGULAR if segment.empty else FONT_MONO
         value_size = VALUE_SIZE if segment.empty else PASSWORD_SIZE
         label_text = PASSWORD_LABEL
-        label_x = x + CARD_PAD_X + 11.5
+        label_x = x + CARD_PAD_X + 10.5
+        value_x = x + CARD_PAD_X
+    elif kind == "details":
+        fill_color, stroke_color = CARD_BG, LINE
+        label_color, value_color = BLUE, BODY
+        value_font, value_size = FONT_REGULAR, DETAIL_SIZE
+        label_text = DETAILS_LABEL
+        label_x = x + CARD_PAD_X
         value_x = x + CARD_PAD_X
     else:
         fill_color, stroke_color = WHITE, LINE_STRONG
@@ -1663,7 +1783,6 @@ def _draw_segment(c: canvas.Canvas, segment: Segment) -> None:
     if segment.continued:
         label_text = f"{label_text} (CONTINUAÇÃO)"
 
-    # Preenchimento, faixa lateral das observações e borda
     c.saveState()
     c.setFillColor(fill_color)
     c.roundRect(x, bottom, CONTENT_W, height, CARD_RADIUS, stroke=0, fill=1)
@@ -1685,13 +1804,12 @@ def _draw_segment(c: canvas.Canvas, segment: Segment) -> None:
     label_top = top - CARD_PAD_TOP
     label_baseline = _line_baseline(label_top, FONT_BOLD, LABEL_SIZE, CARD_LABEL_H)
 
-    # Ícone de cadeado no rótulo da senha
     if kind == "password":
         _draw_lock(
             c,
-            x + CARD_PAD_X + 3.3,
-            label_top - CARD_LABEL_H / 2.0 - 0.2,
-            6.8,
+            x + CARD_PAD_X + 3.0,
+            label_top - CARD_LABEL_H / 2.0 - 0.1,
+            6.2,
             body_color=AMBER_TEXT,
             shackle_color=AMBER_TEXT,
             keyhole_color=AMBER_BG,
@@ -1711,41 +1829,70 @@ def _draw_segment(c: canvas.Canvas, segment: Segment) -> None:
 
     value_top = label_top - CARD_LABEL_H - CARD_LABEL_GAP
     c.saveState()
-    c.setFont(value_font, value_size)
-    c.setFillColor(MUTED if segment.empty else value_color)
-    for line_index, line in enumerate(segment.lines):
-        line_top = value_top - line_index * VALUE_LEADING
-        baseline = _line_baseline(line_top, value_font, value_size, VALUE_LEADING)
-        if line:
-            c.drawString(value_x, baseline, line)
+
+    if kind == "details":
+        value_x += segment.label_col_w
+        for line_index, detail in enumerate(segment.lines):
+            line_top = value_top - line_index * DETAIL_LEADING
+            baseline = _line_baseline(
+                line_top, FONT_REGULAR, DETAIL_SIZE, DETAIL_LEADING
+            )
+            if detail.label:
+                label_baseline = _line_baseline(
+                    line_top, FONT_BOLD, DETAIL_LABEL_SIZE, DETAIL_LEADING
+                )
+                c.setFont(FONT_BOLD, DETAIL_LABEL_SIZE)
+                c.setFillColor(MUTED)
+                c.drawString(x + CARD_PAD_X, label_baseline, detail.label)
+            if detail.value:
+                c.setFont(FONT_REGULAR, DETAIL_SIZE)
+                c.setFillColor(value_color)
+                c.drawString(value_x, baseline, detail.value)
+    else:
+        c.setFont(value_font, value_size)
+        c.setFillColor(MUTED if segment.empty else value_color)
+        for line_index, line in enumerate(segment.lines):
+            line_top = value_top - line_index * VALUE_LEADING
+            baseline = _line_baseline(line_top, value_font, value_size, VALUE_LEADING)
+            if line:
+                c.drawString(value_x, baseline, line)
     c.restoreState()
 
 
-def _draw_record_page(
+def _draw_page(
     c: canvas.Canvas,
     *,
-    page_plan: RecordPage,
-    record_plan: RecordPlan,
-    record_no: int,
-    record_total: int,
+    page_plan: PagePlan,
     page_no: int,
     plan: DocumentPlan,
     generated_at: datetime,
     title: str,
 ) -> None:
+    record_total = len(plan.layouts)
     _draw_brand_header(
         c,
         title,
-        f"REGISTRO {record_no:02d} / {record_total:02d}",
+        f"{record_total} {'REGISTRO' if record_total == 1 else 'REGISTROS'}",
     )
 
-    if page_plan.is_continuation_page:
-        _draw_continuation_header(c, record_plan.layout)
-    else:
-        _draw_name_block(c, record_plan.layout)
+    for block in page_plan.blocks:
+        if block.gap_before:
+            divider_y = block.header_top + RECORD_GAP / 2.0
+            c.saveState()
+            c.setStrokeColor(LINE)
+            c.setLineWidth(0.6)
+            c.line(MARGIN_X, divider_y, PAGE_W - MARGIN_X, divider_y)
+            c.restoreState()
 
-    for segment in page_plan.segments:
-        _draw_segment(c, segment)
+        if block.is_continuation:
+            _draw_continuation_header(c, block.layout, block.header_top, block.header_h)
+        else:
+            _draw_record_header(
+                c, block.layout, block.record_no, block.header_top, block.header_h
+            )
+
+        for segment in block.segments:
+            _draw_segment(c, segment)
 
     _draw_footer(c, page_no, plan.total_pages, generated_at)
 
@@ -1796,7 +1943,6 @@ def generate_pdf(
 
     clean_title = _clean_name(title) or DEFAULT_TITLE
     clean_title, _ = _sanitize_for_font(clean_title, FONT_BOLD)
-    source_name, _ = _sanitize_for_font(_clean_name(source_name), FONT_BOLD)
     moment = generated_at or datetime.now()
     output = _normalize_output_path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -1820,38 +1966,18 @@ def generate_pdf(
         c.setSubject("Exportação organizada de credenciais")
         c.setCreator(f"Bitwarden PDF Exporter {__version__}")
 
-        page_no = 1
-        for index_page_index in range(plan.cover_pages):
-            _draw_cover_page(
+        for page_index, page_plan in enumerate(plan.pages, start=1):
+            _draw_page(
                 c,
+                page_plan=page_plan,
+                page_no=page_index,
                 plan=plan,
-                page_no=page_no,
-                index_page_index=index_page_index,
                 generated_at=moment,
                 title=clean_title,
-                source_name=source_name,
-                source_format=source_format.upper() if source_format else "",
             )
             c.showPage()
-            page_no += 1
 
-        for record_index, record_plan in enumerate(plan.record_plans):
-            for page_plan in record_plan.pages:
-                _draw_record_page(
-                    c,
-                    page_plan=page_plan,
-                    record_plan=record_plan,
-                    record_no=record_index + 1,
-                    record_total=len(plan.record_plans),
-                    page_no=page_no,
-                    plan=plan,
-                    generated_at=moment,
-                    title=clean_title,
-                )
-                c.showPage()
-                page_no += 1
-
-        if page_no - 1 != plan.total_pages:
+        if len(plan.pages) != plan.total_pages:
             raise RuntimeError(
                 "Erro interno de paginação: o total de páginas não confere."
             )
@@ -1887,7 +2013,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="bitwarden_pdf.py",
         description=(
             "Converte uma exportação JSON ou CSV do Bitwarden em um PDF "
-            "organizado, com capa, índice e uma página por credencial."
+            "organizado e compacto, com vários registros por página."
         ),
         epilog=(
             "Exemplos:\n"
@@ -1911,7 +2037,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--titulo",
         default=DEFAULT_TITLE,
-        help=f'Título exibido na capa e no cabeçalho (padrão: "{DEFAULT_TITLE}").',
+        help=f'Título exibido no cabeçalho das páginas (padrão: "{DEFAULT_TITLE}").',
     )
     parser.add_argument(
         "-q",
@@ -1955,7 +2081,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Registros: {count} | Páginas: {pages}")
         if result.skipped:
             print(
-                f"Aviso: {result.skipped} item(ns) sem dados de login foram ignorados."
+                f"Aviso: {result.skipped} item(ns) vazio(s) ou inválido(s) foram ignorados."
             )
         if unsupported_characters:
             print(
